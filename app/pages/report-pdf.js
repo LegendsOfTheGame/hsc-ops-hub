@@ -6,7 +6,7 @@
 // (Sun–Sat, clipped to the month) → days. Bag logs and full-bin lists print
 // only at day level, so no row appears twice.
 import { select } from '../db.js';
-import { localDateStr, showToast } from '../utils.js';
+import { localDateStr, showToast, isBiaDay } from '../utils.js';
 import { bagFactor, LITTER_ITEMS, countItems, itemCount, brandCount } from './field.js';
 
 const LB_PER_KG   = 2.20462;
@@ -112,7 +112,8 @@ export function mountReportCard(root, loadWaste) {
       const [{ bags, bins }, { data: shifts }, { data: supplies }, { data: inv }] = await Promise.all([
         loadWaste(), select('shifts'), select('field_logs', { filter: { type: 'supply_use' } }), select('inventory_items'),
       ]);
-      openReport(mode, date, { bags, bins, shifts: shifts || [], supplies: supplies || [], inv: inv || [] });
+      // bags and bins arrive already filtered by loadWaste
+      openReport(mode, date, { bags, bins, shifts: (shifts || []).filter(isBiaDay), supplies: (supplies || []).filter(isBiaDay), inv: inv || [] });
     } finally {
       btn.disabled = false;
       btn.textContent = 'Open Report';

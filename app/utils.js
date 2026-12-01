@@ -94,6 +94,14 @@ export function setChip(container, value) {
 }
 
 // ── Date helpers ──────────────────────────────────────────────────────────────
+// Days of work done for someone other than Barton Village BIA. The logs stay in
+// Supabase, but the BIA waste reports (season card, CSV, day/week/month PDF)
+// skip them. 1 Dec 2026: 4-hour Ottawa Street blitz. OSBIA is not a client.
+// If OSBIA becomes a client, replace this list with a client column on
+// field_logs and shifts.
+export const NON_BIA_DATES = new Set(['2026-12-01']);
+export const isBiaDay = r => !NON_BIA_DATES.has(r.date || r.logged_at?.slice(0, 10) || '');
+
 export function localDateStr(d = new Date()) {
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }

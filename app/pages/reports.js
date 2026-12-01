@@ -1,5 +1,5 @@
 import { select } from '../db.js';
-import { localDateStr, fmtDate } from '../utils.js';
+import { localDateStr, fmtDate, isBiaDay } from '../utils.js';
 import { getRole } from '../auth.js';
 import { bagFactor, LITTER_ITEMS, countItems, itemCount, brandCount } from './field.js';
 import { reportCardHtml, mountReportCard } from './report-pdf.js';
@@ -90,7 +90,7 @@ let wasteCache = null;
 async function loadWaste() {
   if (!wasteCache) {
     const [bags, bins] = await Promise.all([selectAllByType('bag_drop'), selectAllByType('bin_full')]);
-    wasteCache = { bags, bins };
+    wasteCache = { bags: bags.filter(isBiaDay), bins: bins.filter(isBiaDay) };
   }
   return wasteCache;
 }
