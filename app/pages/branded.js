@@ -1010,6 +1010,11 @@ function queueForm() {
     <div class="bp-queue">
       <div><strong>Send to queue</strong></div>
       <div class="form-group"><label>Note for the AI (optional)</label><input data-q="hint" maxlength="300" placeholder="e.g. 3rd time this wall was tagged this month"></div>
+      <div class="form-group"><label>AI model</label><select data-q="model">
+        <option value="">Auto (Haiku, then Nemotron)</option>
+        <option value="anthropic/claude-haiku-5.5">Claude Haiku 5.5 (paid)</option>
+        <option value="nvidia/nemotron-3.5-super-vl:free">Nemotron 3.5 Super VL (free, no faces)</option>
+      </select></div>
       <div class="btn-group"><button class="btn btn-secondary btn-sm" data-q="draft" type="button">Draft with AI</button></div>
       <div data-q="draft-out"></div>
       <div class="form-group"><label>Caption (Instagram, Facebook, Threads)</label><textarea data-q="caption" rows="6"></textarea></div>
@@ -1050,7 +1055,7 @@ function wireQueue(el, r) {
   el.querySelectorAll('[data-q="caption"], [data-q="short"], [data-ch]').forEach(i => i.addEventListener('input', count));
   count();
 
-  // Gemini looks at the saved image and writes both captions; always edit before sending
+  // An AI model (OpenRouter, via the upload worker) looks at the saved image and writes both captions; always edit before sending
   q('draft').addEventListener('click', async () => {
     const out = q('draft-out'), btn = q('draft');
     if ((q('caption').value.trim() || q('short').value.trim()) && !confirm('Replace the captions you wrote with an AI draft?')) return;
@@ -1062,7 +1067,7 @@ function wireQueue(el, r) {
         headers: { Authorization: `Bearer ${await getFreshToken()}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           image_url: r.image_url, headline: r.headline, subline: r.subline, caption_title: r.caption_title,
-          caption_line: r.caption_line, body: r.body, label: r.label, hint: q('hint').value,
+          caption_line: r.caption_line, body: r.body, label: r.label, hint: q('hint').value, model: q('model').value,
         }),
       });
       const j = await res.json().catch(() => ({}));
@@ -1070,7 +1075,8 @@ function wireQueue(el, r) {
       q('caption').value = j.caption;
       q('short').value = j.caption_short;
       count();
-      out.innerHTML = '<div class="bp-hint">AI draft. Check every fact before you send it.</div>';
+      const by = j.model ? ` by ${esc(String(j.model).split('/').pop())}` : '';
+      out.innerHTML = `<div class="bp-hint">AI draft${by}. Check every fact before you send it.</div>`;
     } catch (err) {
       out.innerHTML = `<div class="bp-status bad">${esc(err.message)}</div>`;
     } finally {
