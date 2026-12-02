@@ -30,8 +30,8 @@ function longDate(dateStr) {
   return `${DAY_NAMES[d.getDay()]}, ${MONTH_NAMES[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
 }
 
-// Billing week is Sunday–Saturday
-function weekOf(dateStr) {
+// Billing week is Sunday–Saturday (the weekly stats post uses it too)
+export function weekOf(dateStr) {
   const d = parseLocal(dateStr);
   const start = new Date(d.getFullYear(), d.getMonth(), d.getDate() - d.getDay());
   const end   = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
@@ -77,7 +77,8 @@ function mapLink(loc) {
   return m ? `<a href="https://maps.google.com/?q=${m[1]},${m[2]}">${esc(loc)}</a>` : esc(loc);
 }
 
-export function reportCardHtml() {
+// statsButton: admin only (the Branded Post page is admin only)
+export function reportCardHtml(statsButton = false) {
   return `
     <div class="card">
       <div class="card-title">Daily / Weekly / Monthly Report (PDF)</div>
@@ -89,6 +90,7 @@ export function reportCardHtml() {
         </div>
         <input type="date" id="pr-date" value="${localDateStr()}">
         <div class="toolbar-spacer"></div>
+        ${statsButton ? '<button class="btn btn-secondary" id="pr-stats" type="button" title="Instagram card for the week of this date">Weekly stats post</button>' : ''}
         <button class="btn btn-primary" id="pr-open">Open Report</button>
       </div>
       <div style="font-size:12px;color:var(--text-muted)">Bags by colour and weight, time, items found, full bins and a bag-by-bag log. A week report includes each day's report; a month report includes each week's. Tap <strong>Save PDF</strong> on the report to save it or send it straight from your phone.</div>

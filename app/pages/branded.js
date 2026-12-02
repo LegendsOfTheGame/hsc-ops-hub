@@ -8,7 +8,8 @@
 import { select, insert } from '../db.js';
 import { getFreshToken } from '../auth.js';
 import { UPLOAD_WORKER_URL } from '../config.js';
-import { readPhotoMeta, safeUrl } from '../utils.js';
+import { readPhotoMeta, safeUrl, localDateStr } from '../utils.js';
+import { loadBagLogs, weekStats, methodLine, takePendingWeek } from './stats-post.js';
 
 const W = 1080, H = 1440;
 const M = 56;                       // side margin, same as the workers
@@ -33,7 +34,25 @@ const LAYOUTS = {
   single:      'Single photo',
   text:        'Text card',
   full:        'Full photo + label',
+  stats:       'Weekly stats (Barton Village)',
 };
+
+// Weekly stats card uses Barton Village colours, not HSC's (Nadine, 1 Dec 2026).
+// Sampled from the BIA logo on bartonvillage.ca (a small compressed copy, so
+// close but not exact). Replace with the BIA's brand-guide values if they send them.
+const BV = {
+  navy:  '#083a71',
+  cream: '#ecdfc5',
+  red:   '#d1604f',
+  row:   '#f6efe0', // lighter cream for the list rows
+  muted: '#4a5d78', // navy at reduced strength, for secondary text
+};
+const TILES = [
+  { bg: BV.navy, ink: '#ffffff' },
+  { bg: BV.red,  ink: '#ffffff' },
+  { bg: BV.red,  ink: '#ffffff' },
+  { bg: BV.navy, ink: '#ffffff' },
+];
 
 // Fonts and logo load once per app session
 let assetsReady = null;
@@ -47,8 +66,12 @@ function loadAssets() {
     await Promise.all(faces.map(async f => document.fonts.add(await f.load())));
     const logo = new Image();
     logo.src = 'brand-icon.png';
-    await logo.decode();
-    return { logo };
+    // Barton Village BIA logo, used with permission (Haven, 1 Dec 2026). Same
+    // file as GALA-Hamilton/assets/partner-bia.png. Replace it if the BIA rebrands.
+    const bvLogo = new Image();
+    bvLogo.src = 'bv-logo.png';
+    await Promise.all([logo.decode(), bvLogo.decode()]);
+    return { logo, bvLogo };
   })();
   return assetsReady;
 }
@@ -129,18 +152,19 @@ function pill(ctx, text, x, y, bg, size = 24) {
   return { w: pw, h: ph };
 }
 
-function drawHeader(ctx, logo, tag) {
-  ctx.fillStyle = C.accent;
+// pal: the weekly stats card passes Barton Village colours
+function drawHeader(ctx, logo, tag, pal = { bar: C.accent, text: C.sub, rule: C.rule }) {
+  ctx.fillStyle = pal.bar;
   ctx.fillRect(0, 0, W, 6);
   const lh = 52, lw = lh * logo.width / logo.height;
   ctx.drawImage(logo, M, 26, lw, lh);
   font(ctx, 22);
-  ctx.fillStyle = C.sub;
+  ctx.fillStyle = pal.text;
   ctx.textAlign = 'left';
   ctx.fillText('HAMMER STREET CLEAN', M + lw + 14, 60);
   ctx.textAlign = 'right';
   ctx.fillText((tag || 'HAMILTON, ON').toUpperCase(), W - M, 60);
-  ctx.fillStyle = C.rule;
+  ctx.fillStyle = pal.rule;
   ctx.fillRect(0, HEADER_H, W, 2);
 }
 
@@ -360,10 +384,131 @@ function layoutFull(ctx, s) {
   return [sl];
 }
 
+// ── Weekly stats ──────────────────────────────────────────────────────────────
+// s.stats comes from weekStats() in stats-post.js; null while it loads.
+
+const n1 = v => (+v.toFixed(1)).toLocaleString('en-CA');
+const n0 = v => Math.round(v).toLocaleString('en-CA');
+
+function statTile(ctx, t, x, y, w, h, num, label, note) {
+  ctx.fillStyle = t.bg;
+  roundRect(ctx, x, y, w, h, 20);
+  ctx.fill();
+  ctx.fillStyle = t.ink;
+  ctx.textAlign = 'left';
+  const { size } = fitLines(ctx, num, w - 72, 96, 48, 1);
+  font(ctx, size, true);
+  ctx.fillText(num, x + 36, y + 108);
+  font(ctx, 32);
+  ctx.fillText(label, x + 36, y + 150, w - 72);
+  if (note) {
+    font(ctx, 24);
+    ctx.globalAlpha = 0.85;
+    ctx.fillText(note, x + 36, y + h - 16, w - 72);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function layoutStats(ctx, s, assets) {
+  const st = s.stats;
+  ctx.textAlign = 'center';
+
+  // Partner logo and title (Haven kept the title line with the logo)
+  const lh = 150, lw = lh * assets.bvLogo.width / assets.bvLogo.height;
+  ctx.drawImage(assets.bvLogo, (W - lw) / 2, 122, lw, lh);
+  font(ctx, 30, true);
+  ctx.fillStyle = BV.red;
+  ctx.letterSpacing = '6px';
+  ctx.fillText('BARTON VILLAGE BIA', W / 2, 318);
+  ctx.letterSpacing = '0px';
+  ctx.fillRect(W / 2 - 40, 334, 80, 4);
+
+  if (!st) {
+    font(ctx, 34, true);
+    ctx.fillStyle = BV.muted;
+    ctx.fillText(s.statsMsg || 'Loading…', W / 2, 640, W - 2 * M);
+    return [];
+  }
+
+  const { size } = fitLines(ctx, st.headline, W - 2 * M, 72, 48, 1);
+  font(ctx, size, true);
+  ctx.fillStyle = BV.navy;
+  ctx.fillText(st.headline, W / 2, 412, W - 2 * M);
+  font(ctx, 28);
+  ctx.fillStyle = BV.muted;
+  ctx.fillText(st.range, W / 2, 456, W - 2 * M);
+
+  // Four tiles, 2 × 2
+  const gap = 24, tw = (W - 2 * M - gap) / 2, th = 196, ty = 490;
+  const part = (n, what) => (n < st.count ? `${n} of ${st.count} bags ${what}` : '');
+  const kgNote = st.weighed ? `${n1(st.kg)} kg` : '0 kg';
+  const weighNote = st.count && st.weighed === st.count ? `${kgNote}, every bag weighed` : [kgNote, part(st.weighed, 'weighed')].filter(Boolean).join(' · ');
+  statTile(ctx, TILES[0], M,            ty,            tw, th, n0(st.count), st.count === 1 ? 'bag of litter' : 'bags of litter');
+  statTile(ctx, TILES[1], M + tw + gap, ty,            tw, th, `${n1(st.lb)} lb`, 'litter removed', weighNote);
+  statTile(ctx, TILES[2], M,            ty + th + gap, tw, th, `${n1(st.hours)} hrs`, 'spent filling bags', st.count ? part(st.timed, 'timed') : '');
+  statTile(ctx, TILES[3], M + tw + gap, ty + th + gap, tw, th, n0(st.itemTotal), 'items counted by hand', st.count ? part(st.counted, 'counted') : '');
+
+  // What we counted: two columns, LITTER_ITEMS order, zero rows left out
+  let y = ty + 2 * th + gap + 64;
+  ctx.textAlign = 'left';
+  font(ctx, 34, true);
+  ctx.fillStyle = BV.navy;
+  ctx.fillText('What we counted', M, y);
+  y += 24;
+  const rh = 64, rg = 14, cw = tw;
+  if (!st.items.length) {
+    ctx.fillStyle = BV.row;
+    roundRect(ctx, M, y, W - 2 * M, 120, 14);
+    ctx.fill();
+    font(ctx, 30);
+    ctx.fillStyle = BV.navy;
+    ctx.textAlign = 'center';
+    ctx.fillText(st.count ? 'No items were counted by hand this week.' : 'No bags were logged this week.', W / 2, y + 70, W - 2 * M - 48);
+    return [];
+  }
+  const half = Math.ceil(st.items.length / 2);
+  st.items.forEach((it, i) => {
+    const col = i < half ? 0 : 1, row = i < half ? i : i - half;
+    const x = M + col * (cw + gap), ry = y + row * (rh + rg);
+    ctx.fillStyle = BV.row;
+    roundRect(ctx, x, ry, cw, rh, 14);
+    ctx.fill();
+    font(ctx, 30);
+    ctx.fillStyle = BV.navy;
+    ctx.textAlign = 'left';
+    ctx.fillText(it.label, x + 26, ry + rh / 2 + 11, cw - 140);
+    font(ctx, 30, true);
+    ctx.fillStyle = BV.navy;
+    ctx.textAlign = 'right';
+    ctx.fillText(n0(it.total), x + cw - 26, ry + rh / 2 + 11);
+  });
+  return [];
+}
+
+const STATS_FOOTER = 1340;
+function drawStatsFooter(ctx, line) {
+  ctx.fillStyle = BV.navy;
+  ctx.fillRect(0, STATS_FOOTER, W, H - STATS_FOOTER);
+  ctx.fillStyle = BV.red;
+  ctx.fillRect(0, STATS_FOOTER, W, 4);
+  font(ctx, 30);
+  ctx.fillStyle = BV.cream;
+  ctx.textAlign = 'center';
+  ctx.fillText(line, W / 2, STATS_FOOTER + 62, W - 2 * M);
+}
+
 function render(canvas, s, assets) {
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = C.bg;
   ctx.fillRect(0, 0, W, H);
+  if (s.layout === 'stats') {
+    ctx.fillStyle = BV.cream;
+    ctx.fillRect(0, 0, W, H);
+    layoutStats(ctx, s, assets);
+    drawHeader(ctx, assets.logo, s.tag, { bar: BV.navy, text: BV.navy, rule: 'rgba(8, 58, 113, 0.2)' });
+    drawStatsFooter(ctx, s.stats ? methodLine(s.stats) : 'Every bag weighed, timed, photographed and logged with GPS');
+    return [];
+  }
   let slots;
   if (s.layout === 'full') {
     slots = layoutFull(ctx, s);
@@ -401,8 +546,12 @@ export async function renderBranded(root) {
     label: 'Before',
     pin: { on: false, label: 'Needle', x: 0.5, y: 0.5 },
     photos: {},
+    week: localDateStr(), stats: null, statsMsg: '',
   };
   let slots = [];
+  let bagLogs = null; // all BIA-day bag_drop rows, loaded once per page open
+  const pendingWeek = takePendingWeek();
+  if (pendingWeek) { s.layout = 'stats'; s.week = pendingWeek; }
   let placingPin = false;
 
   root.innerHTML = `
@@ -477,6 +626,11 @@ export async function renderBranded(root) {
           <div class="form-group"><label>Label under photo</label><input id="bp-label" maxlength="30"></div>
         </div>
 
+        <div data-show="stats">
+          <div class="form-group"><label>Any day in the week (weeks run Sunday to Saturday)</label><input type="date" id="bp-week"></div>
+          <div class="bp-meta" id="bp-week-note"></div>
+        </div>
+
         <div class="btn-group">
           <button class="btn btn-primary" id="bp-save" type="button">Save / Share</button>
         </div>
@@ -518,14 +672,50 @@ export async function renderBranded(root) {
     root.querySelectorAll('[data-show]').forEach(el => {
       el.hidden = !el.dataset.show.split(' ').includes(layout);
     });
+    $('bp-save').textContent = layout === 'stats' ? 'Save PNG / Share' : 'Save / Share';
+    if (layout !== 'stats') $('bp-save').disabled = false;
   }
 
+  $('bp-layout').value = s.layout;
   $('bp-layout').addEventListener('change', e => {
     s.layout = e.target.value;
     placingPin = false;
     showFor(s.layout);
+    if (s.layout === 'stats') loadStats();
     draw();
   });
+
+  // Weekly stats: every number comes from field_logs for the picked week
+  $('bp-week').value = s.week;
+  $('bp-week').addEventListener('change', e => { if (e.target.value) { s.week = e.target.value; loadStats(); } });
+  async function loadStats() {
+    const note = $('bp-week-note');
+    // The card already names Barton Village under the header
+    if (s.tag === 'Barton Village') { s.tag = 'Hamilton, ON'; $('bp-tag').value = s.tag; }
+    s.stats = null;
+    s.statsMsg = 'Loading…';
+    note.textContent = 'Loading the bag logs…';
+    $('bp-save').disabled = true;
+    draw();
+    try {
+      bagLogs ||= await loadBagLogs();
+    } catch (err) {
+      s.statsMsg = 'Could not load the bag logs';
+      note.textContent = `Could not load the bag logs (${err.message}). Check your connection, then pick the week again.`;
+      draw();
+      return;
+    }
+    const st = weekStats(bagLogs, s.week);
+    s.stats = st;
+    // Library title and the AI draft's context (the photo layouts keep their own headline)
+    s.statsTitle = `Barton Village · ${st.headline}`;
+    s.statsSub = st.count ? `${st.count} bags · ${n1(st.lb)} lb (${n1(st.kg)} kg) · ${n1(st.hours)} hrs filling bags · ${st.itemTotal} items counted` : 'No bags logged this week';
+    note.textContent = `${st.range}: ${st.count} bag${st.count === 1 ? '' : 's'} logged on Barton Village days.`
+      + (st.count && st.weighed < st.count ? ` ${st.count - st.weighed} not weighed.` : '')
+      + (st.count && st.timed < st.count ? ` ${st.count - st.timed} not timed.` : '');
+    $('bp-save').disabled = false;
+    draw();
+  }
 
   // Photos
   async function setPhoto(key, picked) {
@@ -646,19 +836,26 @@ export async function renderBranded(root) {
 
   // Save: share sheet on the phone (Save Image / Instagram), download elsewhere
   $('bp-save').addEventListener('click', async () => {
+    if (s.layout === 'stats' && !s.stats) return; // still loading, or the load failed
     slots = render(canvas, s, assets);
-    const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.92));
-    const slug = (s.headline || LAYOUTS[s.layout]).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'post';
-    const file = new File([blob], `hsc-${slug}.jpg`, { type: 'image/jpeg' });
+    const jpeg = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.92));
+    const slug = (s.layout === 'stats' ? `barton-village-stats-${s.stats.from}` : s.headline || LAYOUTS[s.layout])
+      .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'post';
+    const jpgFile = new File([jpeg], `hsc-${slug}.jpg`, { type: 'image/jpeg' });
+    // Stats cards are flat colour and text, so the saved copy is a sharp PNG.
+    // The library still gets the JPEG: hsc-post-upload accepts only JPEG posts.
+    const file = s.layout === 'stats'
+      ? new File([await new Promise(r => canvas.toBlob(r, 'image/png'))], `hsc-${slug}.png`, { type: 'image/png' })
+      : jpgFile;
     // Share first: iOS only opens the share sheet straight from the tap, so
     // the upload waits until after it
     if (navigator.canShare?.({ files: [file] })) {
-      try { await navigator.share({ files: [file] }); await saveToLibrary(file); return; }
+      try { await navigator.share({ files: [file] }); await saveToLibrary(jpgFile); return; }
       catch (err) { if (err.name === 'AbortError') return; }
     }
     // No share sheet (http, desktop): upload BEFORE the download — iOS Safari
     // can leave the page for the download preview, which killed the upload
-    await saveToLibrary(file);
+    await saveToLibrary(jpgFile);
     const a = document.createElement('a');
     a.href = URL.createObjectURL(file);
     a.download = file.name;
@@ -673,8 +870,8 @@ export async function renderBranded(root) {
   // Same post saved twice (e.g. shared to two apps) → one library entry
   function signature() {
     const ph = Object.entries(s.photos).map(([k, p]) => [k, p.file.name, p.file.size, p.zoom, p.panX, p.panY]);
-    const { photos, ...text } = s;
-    return JSON.stringify([text, ph]);
+    const { photos, stats, ...text } = s;
+    return JSON.stringify([text, ph, stats]);
   }
 
   async function saveToLibrary(file) {
@@ -683,10 +880,12 @@ export async function renderBranded(root) {
     const token = await getFreshToken();
     if (!token) { status('Not saved to the library: sign in again.', 'bad'); return; }
 
-    const slotKeys = { beforeafter: ['before', 'after'], single: ['main'], full: ['main'], text: [] }[s.layout];
+    const slotKeys = { beforeafter: ['before', 'after'], single: ['main'], full: ['main'], text: [], stats: [] }[s.layout];
+    const isStats = s.layout === 'stats';
+    const headline = isStats ? s.statsTitle : s.headline, subline = isStats ? s.statsSub : s.subline;
     const fd = new FormData();
     fd.append('post', file);
-    fd.append('title', s.headline || s.label || LAYOUTS[s.layout]);
+    fd.append('title', headline || s.label || LAYOUTS[s.layout]);
     for (const k of slotKeys) if (s.photos[k]) fd.append(`original_${k}`, s.photos[k].file, s.photos[k].file.name);
 
     $('bp-save').disabled = true;
@@ -707,8 +906,8 @@ export async function renderBranded(root) {
         };
       });
       const { error } = await insert('branded_posts', {
-        layout: s.layout, tag: s.tag, headline: s.headline, subline: s.subline,
-        caption_title: s.capTitle, caption_line: s.capLine,
+        layout: s.layout, tag: s.tag, headline, subline,
+        caption_title: isStats ? null : s.capTitle, caption_line: isStats ? null : s.capLine,
         body: s.layout === 'text' ? s.body : null, label: s.layout === 'full' ? s.label : null,
         image_url: up.image_url, image_key: up.image_key, short_url: up.short_url, originals,
       });
@@ -750,6 +949,7 @@ export async function renderBranded(root) {
   }));
 
   showFor(s.layout);
+  if (s.layout === 'stats') loadStats();
   draw();
 }
 

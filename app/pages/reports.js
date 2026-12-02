@@ -1,5 +1,6 @@
 import { select } from '../db.js';
-import { localDateStr, fmtDate, isBiaDay } from '../utils.js';
+import { localDateStr, fmtDate, isBiaDay, navigate } from '../utils.js';
+import { setPendingWeek } from './stats-post.js';
 import { getRole } from '../auth.js';
 import { bagFactor, LITTER_ITEMS, countItems, itemCount, brandCount } from './field.js';
 import { reportCardHtml, mountReportCard } from './report-pdf.js';
@@ -11,7 +12,7 @@ export async function renderReports(root) {
   root.innerHTML = `
     <div class="page-title">Reports</div>
     <div class="page-subtitle">Waste and graffiti data for the BIA and the City of Hamilton</div>
-    ${reportCardHtml()}
+    ${reportCardHtml(getRole() === 'admin')}
     ${wasteCardHtml()}
     <div class="card">
       <div class="card-title">Export Options</div>
@@ -40,6 +41,11 @@ export async function renderReports(root) {
 
   mountWasteReport(root);
   mountReportCard(root, loadWaste);
+  // Weekly stats post: opens Branded Post on the "Weekly stats" layout for this date's Sun–Sat week
+  root.querySelector('#pr-stats')?.addEventListener('click', () => {
+    setPendingWeek(root.querySelector('#pr-date').value || localDateStr());
+    navigate('branded');
+  });
   root.querySelector('#export-csv').addEventListener('click', () => exportCsv(root, false));
   root.querySelector('#export-city').addEventListener('click', () => exportCsv(root, true));
 
