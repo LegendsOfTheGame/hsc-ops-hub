@@ -1,5 +1,6 @@
 import { select, insert, update, remove } from '../db.js';
 import { showToast, fmtDateTime } from '../utils.js';
+import { loadOwners, ownersFor } from './owners.js';
 
 // Street survey: type the number (+ unit letter), pick the street and the type,
 // add what the sign shows, then Save. Time and GPS are stamped automatically;
@@ -50,6 +51,7 @@ const QUEUE_KEY  = 'hsc2_survey_queue';
 const STREET_KEY = 'hsc2_survey_street';
 
 let entries = new Map(); // address_key → row (this round)
+let owners = [];          // property_owners rows; stays empty for field and BIA logins
 let points = [];         // street_points rows (this round), newest first
 let lastPoint = { kind: null, at: 0 };
 let fix = null;          // latest GPS fix { lat, lng, acc, at }
@@ -162,7 +164,11 @@ export async function renderSurvey(root) {
   root.addEventListener('input', () => wakeGPS(root));
   loadPoints(root);
 
-  const { data, error } = await select('street_survey', { filter: { round: ROUND }, order: 'logged_at', ascending: false });
+  const [{ data, error }, ownerRows] = await Promise.all([
+    select('street_survey', { filter: { round: ROUND }, order: 'logged_at', ascending: false }),
+    loadOwners(),
+  ]);
+  owners = ownerRows;
   if (error) {
     root.querySelector('#sv-recent').innerHTML = `<div class="empty-state">Could not load the survey table. Run the street_survey section of schema.sql in Supabase.</div>`;
     return;
@@ -335,6 +341,7 @@ function renderRecent(root) {
   wrap.innerHTML = rows.map(r => {
     const gps = r.lat == null ? 'no GPS' : `GPS ±${r.gps_acc} m${r.gps_acc > GOOD_FIX_M ? ' (weak)' : ''}`;
     const sub = [r.business_name, r.contact_phone, r.contact_email, r.website].filter(Boolean).map(esc).join(' · ');
+    const own = ownersFor(owners, r).map(o => esc(o.owner)).join(' · ');
     return `
     <div class="sv-row">
       <div class="sv-row-main" data-key="${esc(r.address_key)}">
@@ -342,6 +349,7 @@ function renderRecent(root) {
         <span class="badge ${paysLevy(r) ? 'badge-accent' : 'badge-muted'}">${esc(r.category)}</span>
         ${r.outside_bia ? `<span class="badge badge-info">Outside BIA</span>` : ''}
         ${sub ? `<div class="sv-meta">${sub}</div>` : ''}
+        ${own ? `<div class="sv-meta">🔑 ${own}</div>` : ''}
         ${r.notes ? `<div class="sv-meta sv-muted">${esc(r.notes)}</div>` : ''}
         <div class="sv-muted sv-meta">${fmtDateTime(r.logged_at)} · ${gps}${r.pending ? ' · waiting to sync' : ''}</div>
       </div>

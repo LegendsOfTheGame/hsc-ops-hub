@@ -18,6 +18,7 @@ import { renderSettings }  from './pages/settings.js';
 import { renderBylaw }     from './pages/bylaw.js';
 import { renderSurvey }    from './pages/survey.js';
 import { renderBranded }   from './pages/branded.js';
+import { renderOwners }    from './pages/owners.js';
 
 const PAGES = {
   home:      renderHome,
@@ -36,6 +37,7 @@ const PAGES = {
   bylaw:     renderBylaw,
   survey:    renderSurvey,
   branded:   renderBranded,
+  owners:    renderOwners,
 };
 
 // ── Roles ─────────────────────────────────────────────────────────────────────
