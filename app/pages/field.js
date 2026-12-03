@@ -1,5 +1,5 @@
 import { select, insert, update } from '../db.js';
-import { showToast, openModal, closeModal, getGPS, coordsStr, initChips, chipValue, localDateStr, fmtDateTime, shrinkPhoto, readPhotoMeta, esc, safeUrl } from '../utils.js';
+import { showToast, openModal, closeModal, getGPS, coordsStr, initChips, chipValue, localDateStr, fmtDate, fmtDateTime, shrinkPhoto, readPhotoMeta, esc, safeUrl } from '../utils.js';
 import { uploadPhoto } from '../photos.js';
 import { ALECTRA_OWNER, ASSET_RE } from '../alectra.js';
 
@@ -237,6 +237,7 @@ function foldMerged(bag) {
 let bagTicker = null;
 let refreshBagCard = () => {}; // redraws the Current Bag card; set while the Field page is open
 let refreshPending = () => {}; // redraws the Not Saved card; set while the Field page is open
+let todayLogged = {};         // item_counts of today's saved bags, summed by item key (loadFieldHistory)
 
 let propertiesCache = null;
 
@@ -271,6 +272,12 @@ export async function renderField(root) {
         <div class="num" id="count-supplies">–</div>
         <div class="lbl">supply cost</div>
       </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title" style="margin-bottom:6px">Items today</div>
+      <div class="today-items" id="today-items"></div>
+      <div class="sv-muted" id="today-items-note" style="font-size:12px;margin-top:6px"></div>
     </div>
 
     <div class="card" id="pending-saves" hidden></div>
@@ -314,12 +321,17 @@ export async function renderField(root) {
         <div class="field-card-label">Graffiti</div>
         <div class="field-card-sub">Log a new tag</div>
       </button>
+      <button class="field-card" id="btn-removal">
+        <div class="field-card-icon">🧽</div>
+        <div class="field-card-label">Removal</div>
+        <div class="field-card-sub">Log graffiti cleaned</div>
+      </button>
       <button class="field-card" id="btn-supply">
         <div class="field-card-icon">🧴</div>
         <div class="field-card-label">Use Supply</div>
         <div class="field-card-sub">Log supply used</div>
       </button>
-      <button class="field-card field-card-wide" id="btn-bylaw">
+      <button class="field-card" id="btn-bylaw">
         <div class="field-card-icon">⚖️</div>
         <div class="field-card-label">Bylaw</div>
         <div class="field-card-sub">Report an offense</div>
@@ -345,6 +357,7 @@ export async function renderField(root) {
   mountCurrentBag(root);
   mountPendingSaves(root);
   root.querySelector('#btn-graffiti').addEventListener('click', () => openGraffitiModal(root));
+  root.querySelector('#btn-removal').addEventListener('click', () => openRemovalModal(root));
   root.querySelector('#btn-supply').addEventListener('click', () => openSupplyModal(root));
   root.querySelector('#btn-bylaw').addEventListener('click', () => {
     window.__hscNavigate('bylaw');
@@ -389,6 +402,7 @@ function mountCurrentBag(root) {
       const br = root.querySelector(`#tally-brands-${i.key}`);
       if (br) br.textContent = brandLine(i, bag.brands[i.key]);
     }
+    drawTodayItems(root);
   }
 
   restart.addEventListener('click', () => {
@@ -482,6 +496,32 @@ function mountPendingSaves(root) {
   refresh();
 }
 
+// ── Items today ──────────────────────────────────────────────────────────────
+// Live answer to "how many bottles so far?" (OSBIA blitz, Nov 2026): today's
+// saved bags + bags kept on this phone (Not Saved) + the current bag's taps.
+// Counts only, no brand split (brand totals are admin only).
+function drawTodayItems(root) {
+  const box = root.querySelector('#today-items');
+  if (!box) return;
+  const today = localDateStr();
+  const bag = getCurrentBag();
+  const pending = getPendingSaves().filter(p => p.row.date === today && p.row.item_counts);
+  const total = key => {
+    const item = LITTER_ITEMS.find(i => i.key === key);
+    return (todayLogged[key] || 0)
+      + pending.reduce((s, p) => s + itemCount(p.row.item_counts, item), 0)
+      + (parseInt(bag.counts?.[key]) || 0);
+  };
+  box.innerHTML = LITTER_ITEMS.map(i => `
+    <div class="today-item"><span class="today-icon">${i.icon}</span><span class="today-num">${total(i.key)}</span><span class="today-lbl">${i.label}</span></div>`).join('');
+  const inBag = countItems(bag.counts);
+  const note = root.querySelector('#today-items-note');
+  if (note) note.textContent = [
+    inBag ? `Includes ${inBag} in the current bag` : '',
+    pending.length ? `${pending.length} not-saved bag${pending.length === 1 ? '' : 's'}` : '',
+  ].filter(Boolean).join(' · ');
+}
+
 async function loadFieldHistory(root, today) {
   const { data, error } = await select('field_logs', { filter: { date: today }, order: 'logged_at', ascending: false });
   if (error) {
@@ -490,6 +530,13 @@ async function loadFieldHistory(root, today) {
     return; // leave the counters as they are
   }
   const rows = data || [];
+
+  todayLogged = {};
+  for (const r of rows) {
+    if (r.type !== 'bag_drop' || !r.item_counts) continue;
+    for (const i of LITTER_ITEMS) todayLogged[i.key] = (todayLogged[i.key] || 0) + itemCount(r.item_counts, i);
+  }
+  drawTodayItems(root);
 
   // Compute counters from DB
   let bags = 0, graffiti = 0, supplyCost = 0, bins = 0, weightKg = 0;
@@ -1128,6 +1175,214 @@ async function openGraffitiModal(root) {
       closeModal();
       showToast('✓ Graffiti logged');
       loadFieldHistory(root, today);
+    });
+  });
+}
+
+// ── Removal modal ────────────────────────────────────────────────────────────
+// One row in graffiti_removals per cleaning (Haven, 26 Nov + 3 Dec 2026): date,
+// business or property, method, minutes, after photo. A removal can name a
+// logged spot (graffiti_log), which is then set to "HSC Cleaned", or none,
+// for a tag cleaned without being logged first. Nadine's two questions (how
+// many removals, how many businesses) are counted from this table.
+
+export const REMOVAL_METHODS = ['Wipes', 'Gobbler', 'Paint-over'];
+const OPEN_SPOT = s => !['HSC Cleaned', 'Complete', 'Resolved by Business'].includes(s.status);
+
+function parseLatLng(s) {
+  const m = String(s || '').match(/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
+  return m ? { lat: +m[1], lng: +m[2] } : null;
+}
+function metresBetween(a, b) {
+  const R = 6371000, rad = x => x * Math.PI / 180;
+  const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+async function openRemovalModal(root) {
+  const [{ data: spotsData }, { data: surveyData }] = await Promise.all([
+    select('graffiti_log', { order: 'timestamp', ascending: false }),
+    select('street_survey', { filter: { round: '2026-10' } }),
+  ]);
+  // Business or property suggestions: the survey's sign names and addresses
+  const survey = surveyData || [];
+  const placeLabel = e => e.business_name ? `${e.business_name} (${e.address_key})` : e.address_key;
+  const names = [...new Set(survey.flatMap(e => [e.business_name && placeLabel(e), e.address_key]).filter(Boolean))].sort();
+
+  // 52 of 53 spots store only GPS (Dec 2026), so each one is named by its
+  // nearest surveyed address. Placeholder civics (9999+) are skipped.
+  const surveyPts = survey.filter(e => e.lat != null && e.lng != null && e.civic < 9999);
+  const nearest = p => {
+    let best = null;
+    for (const e of surveyPts) {
+      const d = metresBetween(p, { lat: e.lat, lng: e.lng });
+      if (!best || d < best.d) best = { e, d };
+    }
+    return best;
+  };
+  const spots = (spotsData || []).filter(OPEN_SPOT).map(s => {
+    const p = parseLatLng(s.gps || s.location);
+    const near = p ? nearest(p) : null;
+    const typed = s.location && !parseLatLng(s.location) ? s.location : null; // an address typed on the Graffiti Log page
+    return {
+      s, p,
+      place: typed || (near ? placeLabel(near.e) : null),
+      where: typed || (near ? `near ${placeLabel(near.e)}, ${Math.round(near.d)} m` : 'no GPS'),
+    };
+  });
+
+  const html = `
+    <div class="modal-header">
+      <h2>🧽 Graffiti Removal</h2>
+      <button class="modal-close">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-row">
+        <div class="form-group">
+          <label>Date cleaned</label>
+          <input type="date" id="r-date" value="${localDateStr()}">
+        </div>
+        <div class="form-group">
+          <label>Minutes spent</label>
+          <input type="number" id="r-minutes" inputmode="numeric" min="0" step="1" placeholder="e.g. 15">
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Location (GPS)</label>
+        <div class="gps-row">
+          <input type="text" id="r-location" placeholder="GPS detecting…">
+          <button class="gps-btn" id="r-gps">📍</button>
+        </div>
+        <div class="gps-hint" id="r-gps-hint"></div>
+      </div>
+      <div class="form-group">
+        <label>Logged spot</label>
+        <select id="r-spot"></select>
+        <div class="gps-hint">Nearest open spots first. Pick "Not logged" for a tag you did not log before.</div>
+      </div>
+      <div class="form-group">
+        <label>Business or property</label>
+        <input type="text" id="r-property" list="r-property-list" placeholder="e.g. Fragoso's (293 Barton St E)" autocomplete="off">
+        <datalist id="r-property-list">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+      </div>
+      <div class="form-group">
+        <label>Method</label>
+        <div class="chip-group" id="r-method">
+          ${REMOVAL_METHODS.map(m => `<button class="chip" data-value="${m}">${m}</button>`).join('')}
+        </div>
+      </div>
+      <div class="form-group">
+        <label>After photo</label>
+        <div style="display:flex;align-items:center;gap:10px;margin-top:4px">
+          <label for="r-photo-input" class="btn btn-secondary btn-sm" style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;margin:0">📷 Add Photo</label>
+          <input type="file" id="r-photo-input" accept="image/*" capture="environment" style="display:none">
+          <div id="r-photo-thumb"></div>
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Notes <span style="font-weight:400;font-size:11px">(optional)</span></label>
+        <input type="text" id="r-notes" placeholder="e.g. two coats on the side door">
+      </div>
+      <div class="btn-group">
+        <button class="btn btn-primary" id="r-submit">Log Removal</button>
+        <button class="btn btn-secondary" id="r-cancel">Cancel</button>
+      </div>
+    </div>`;
+
+  openModal(html, box => {
+    box.querySelector('#r-cancel').addEventListener('click', closeModal);
+    const methodGroup = box.querySelector('#r-method');
+    initChips(methodGroup);
+
+    const spotSel = box.querySelector('#r-spot');
+    // "Fragoso's (293 Barton St E), 12 m · Nov 23 · Alectra · F14332A"; with a
+    // phone fix, the distance from you comes first and the list sorts by it
+    const drawSpots = here => {
+      const keep = spotSel.value;
+      const list = spots.map(x => ({ ...x, d: here && x.p ? metresBetween(here, x.p) : null }))
+        .sort((a, b) => (a.d ?? Infinity) - (b.d ?? Infinity));
+      spotSel.innerHTML = `<option value="">Not logged</option>` + list.map(({ s, d, where }) => {
+        const extra = [s.owner && s.owner !== 'Unknown' ? s.owner : '', s.surface_type, s.notes].filter(Boolean).join(' · ');
+        return `<option value="${s.id}">${d != null ? `${Math.round(d)} m from you · ` : ''}${esc(where)} · ${esc(fmtDate(s.timestamp))}${extra ? ` · ${esc(extra.slice(0, 50))}` : ''}</option>`;
+      }).join('');
+      spotSel.value = keep;
+    };
+    drawSpots(null);
+    autoGPS(box, '#r-location', '#r-gps', '#r-gps-hint', () => Boolean(spotSel.value), c => drawSpots({ lat: c.lat, lng: c.lng }));
+
+    // Picking a spot fills Business or property (unless you typed one) and its GPS
+    const propInput = box.querySelector('#r-property');
+    let propAuto = true;
+    propInput.addEventListener('input', () => { propAuto = !propInput.value; });
+    spotSel.addEventListener('change', () => {
+      const x = spots.find(y => String(y.s.id) === spotSel.value);
+      if (!x) return;
+      if (propAuto && x.place) propInput.value = x.place;
+      if (x.p) {
+        box.querySelector('#r-location').value = coordsStr(x.p);
+        box.querySelector('#r-gps-hint').textContent = 'From the logged spot';
+      }
+    });
+
+    let photo = null; // base64 JPEG
+    const photoInput = box.querySelector('#r-photo-input');
+    photoInput.addEventListener('change', async () => {
+      const file = photoInput.files[0];
+      photoInput.value = '';
+      if (!file) return;
+      try {
+        photo = (await shrinkPhoto(file)).split(',')[1];
+        box.querySelector('#r-photo-thumb').innerHTML =
+          `<img src="data:image/jpeg;base64,${photo}" style="width:64px;height:64px;object-fit:cover;border-radius:6px;border:1px solid var(--border)">`;
+      } catch { showToast('Could not read that photo — try again', 'error'); }
+    });
+
+    box.querySelector('#r-submit').addEventListener('click', async () => {
+      const btn = box.querySelector('#r-submit');
+      const date = box.querySelector('#r-date').value;
+      const property = box.querySelector('#r-property').value.trim();
+      const method = chipValue(methodGroup);
+      const minutesRaw = box.querySelector('#r-minutes').value;
+      const minutes = minutesRaw === '' ? null : Math.max(0, Math.round(Number(minutesRaw)));
+      if (!date) { showToast('Pick the date cleaned', 'error'); return; }
+      if (!property) { showToast('Name the business or property', 'error'); return; }
+      if (!method) { showToast('Pick the method', 'error'); return; }
+      if (!photo) { showToast('Add the after photo', 'error'); return; }
+      if (!claimLog('removal')) { showToast('A removal was logged under 30 seconds ago — not saved twice', 'error'); return; }
+      btn.disabled = true; btn.textContent = 'Uploading photo…';
+
+      const afterPhoto = await uploadPhoto(photo);
+      if (!afterPhoto) {
+        releaseLog('removal');
+        showToast('Photo upload failed — check signal and tap Log again', 'error');
+        btn.disabled = false; btn.textContent = 'Log Removal';
+        return;
+      }
+      const graffitiId = spotSel.value ? Number(spotSel.value) : null;
+      const { error } = await insert('graffiti_removals', {
+        graffiti_id: graffitiId,
+        date_cleaned: date,
+        property,
+        method,
+        minutes,
+        after_photo: afterPhoto,
+        gps: box.querySelector('#r-location').value.trim() || null,
+        notes: box.querySelector('#r-notes').value.trim() || null,
+      });
+      if (error) {
+        releaseLog('removal');
+        showToast('Failed to save — check connection', 'error');
+        btn.disabled = false; btn.textContent = 'Log Removal';
+        return;
+      }
+      if (graffitiId) {
+        const { error: e2 } = await update('graffiti_log', { id: graffitiId }, { status: 'HSC Cleaned', date_cleaned: date });
+        if (e2) showToast('Removal saved, but the spot was not marked cleaned', 'error');
+      }
+      closeModal();
+      showToast(`✓ Removal logged (${method})`);
+      loadFieldHistory(root, localDateStr());
     });
   });
 }

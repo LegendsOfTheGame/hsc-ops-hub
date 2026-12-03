@@ -361,6 +361,10 @@ html, body {
 .data-table tr:last-child td { border-bottom: none; }
 .data-table tr:hover td { background: rgba(230,168,23,0.03); }
 .data-table .row-action { cursor: pointer; }
+/* Any width: a table wider than its box scrolls sideways inside that box.
+   .main-content hides horizontal overflow, so without this the right-hand
+   columns (Owner, Edit) were cut off on a narrow window (Haven, 3 Dec 2026). */
+:has(> .data-table) { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 /* Phones: a wide table scrolls sideways inside itself, so its buttons can be reached */
 @media (max-width: 767px) {
   .data-table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
@@ -763,7 +767,9 @@ html, body {
 }
 
 /* ── Scrollbar ── */
-::-webkit-scrollbar { width: 6px; }
+/* height sizes the sideways bar: without it, wide tables had no bar to drag
+   on a desktop mouse (Haven, 3 Dec 2026) */
+::-webkit-scrollbar { width: 6px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--bg-primary); }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--border-light); }
@@ -787,6 +793,13 @@ html, body {
 }
 .session-stat .num  { font-size: 28px; font-weight: 700; color: var(--accent); line-height: 1; }
 .session-stat .lbl  { font-size: 12px; color: var(--text-muted); }
+
+/* Items today: live item totals on the Field page */
+.today-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px; }
+.today-item  { display: flex; align-items: baseline; gap: 6px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
+.today-icon  { font-size: 16px; }
+.today-num   { font-size: 20px; font-weight: 700; color: var(--accent); }
+.today-lbl   { font-size: 11px; color: var(--text-muted); line-height: 1.2; }
 
 /* ── Today strip ── */
 .today-strip {

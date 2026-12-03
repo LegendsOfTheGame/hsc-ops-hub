@@ -98,7 +98,7 @@ export async function nearestAddress(lat, lng) {
   if (!best) return null;
   // 9999 / 99999999 are placeholders for lots with no civic number
   const label = best.r.civic >= 9999 ? (best.r.business_name || 'unnumbered lot') : best.r.address_key;
-  return { label, m: Math.round(best.d) };
+  return { label, name: best.r.business_name || null, m: Math.round(best.d) };
 }
 
 // "Phone 43.26141, -79.85498 (±12 m) · Photo 43.26139, -79.85502 · 4 m apart"

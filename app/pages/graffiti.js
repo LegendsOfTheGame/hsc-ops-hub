@@ -1,7 +1,7 @@
 import { select, insert, update, remove } from '../db.js';
 import { showToast, openModal, closeModal, initChips, chipValue, setChip, localDateStr, fmtDate, fmtDateTime, diffBadge, statusBadge, navigate, esc, safeUrl } from '../utils.js';
 import { isDemo } from '../demo.js';
-import { ALECTRA_OWNER, ASSET_RE, describeSpot, alectraMailto, gpsSources } from '../alectra.js';
+import { ALECTRA_OWNER, ASSET_RE, describeSpot, alectraMailto, gpsSources, parseGPS, nearestAddress } from '../alectra.js';
 
 const SURFACE_TYPES = ['Brick','Metal','Glass','Plastic','Concrete','Wood','Other'];
 const GRAFFITI_TYPES = ['Tag','Throw-up','Piece','Stencil','Offensive/Slurs','Other'];
@@ -10,6 +10,11 @@ const OWNER_TYPES = ['Unknown','City of Hamilton','Transit / HSR','BIA Property'
 const DIFFICULTY_LEVELS = ['Easy','Easy-Medium','Medium','Medium-Hard','Hard'];
 
 let allEntries = [];
+let allRemovals = [];          // graffiti_removals, newest first
+let removalsBySpot = new Map(); // graffiti_log id → its removals, newest first
+
+const thumb = (url, label) => `<a href="${safeUrl(url)}" target="_blank" rel="noopener" style="display:inline-block;text-align:center;font-size:10px;color:var(--text-muted)">
+  <img src="${safeUrl(url)}" style="width:48px;height:48px;object-fit:cover;border-radius:4px;border:1px solid var(--border);display:block">${label}</a>`;
 
 export async function renderGraffiti(root) {
   root.innerHTML = `
@@ -26,6 +31,10 @@ export async function renderGraffiti(root) {
     </div>
     <div id="gl-alectra"></div>
     <div id="gl-table-wrap"><div class="loading">Loading…</div></div>
+    <div class="card" style="margin-top:16px">
+      <div class="card-title">Removals</div>
+      <div id="gl-removals"><div class="loading">Loading…</div></div>
+    </div>
   `;
 
   root.querySelector('#gl-add').addEventListener('click', () => openEntryModal(null, root));
@@ -116,19 +125,38 @@ async function loadAlectra(root) {
 
 
 async function loadEntries(root) {
-  const { data } = await select('graffiti_log', { order: 'timestamp', ascending: false });
+  const [{ data }, { data: remData }] = await Promise.all([
+    select('graffiti_log', { order: 'timestamp', ascending: false }),
+    select('graffiti_removals', { order: 'date_cleaned', ascending: false }),
+  ]);
   allEntries = data || [];
+  allRemovals = remData || [];
+  // Removals per spot, newest first (the list is already sorted that way)
+  removalsBySpot = new Map();
+  for (const r of allRemovals) {
+    if (r.graffiti_id == null) continue;
+    if (!removalsBySpot.has(r.graffiti_id)) removalsBySpot.set(r.graffiti_id, []);
+    removalsBySpot.get(r.graffiti_id).push(r);
+  }
+  // Most spots hold only GPS: name each by its nearest Street Survey address,
+  // the reason the survey walked every door (Haven, 3 Dec 2026)
+  await Promise.all(allEntries.map(async r => {
+    const p = parseGPS(r.location) ? parseGPS(r.location) : null;
+    const near = p ? await nearestAddress(p.lat, p.lng) : null;
+    r._near = near ? `near ${near.name ? `${near.name} (${near.label})` : near.label}, ${near.m} m` : null;
+  }));
   renderTable(root);
 }
 
 function renderTable(root) {
+  renderRemovals(root);
   const search = root.querySelector('#gl-search')?.value.toLowerCase() || '';
   const statusF = root.querySelector('#gl-status-filter')?.value || '';
 
   const filtered = allEntries.filter(r => {
     if (statusF && r.status !== statusF) return false;
     if (search) {
-      const haystack = `${r.location} ${r.owner} ${r.notes} ${r.graffiti_type}`.toLowerCase();
+      const haystack = `${r.location} ${r._near || ''} ${r.owner} ${r.notes} ${r.graffiti_type}`.toLowerCase();
       if (!haystack.includes(search)) return false;
     }
     return true;
@@ -149,13 +177,18 @@ function renderTable(root) {
     <tbody>
       ${filtered.map(r => `<tr>
         <td style="white-space:nowrap">${fmtDate(r.timestamp)}</td>
-        <td>${esc(r.location || '—')}</td>
-        <td>${r.image_link
-          ? `<a href="${safeUrl(r.image_link)}" target="_blank" rel="noopener">
-               <img src="${safeUrl(r.image_link)}" style="width:48px;height:48px;object-fit:cover;border-radius:4px;border:1px solid var(--border);display:block">
-             </a>`
-          : '<span style="color:var(--text-muted);font-size:12px">—</span>'}</td>
-        <td>${statusBadge(r.status)}</td>
+        <td>${r._near
+          ? `${esc(r._near)}<div style="font-size:11px;color:var(--text-muted)">${esc(r.location)}</div>`
+          : esc(r.location || '—')}</td>
+        <td style="white-space:nowrap">${(() => {
+          const after = removalsBySpot.get(r.id)?.find(x => x.after_photo)?.after_photo;
+          const parts = [r.image_link ? thumb(r.image_link, 'Before') : '', after ? thumb(after, 'After') : ''].filter(Boolean);
+          return parts.length ? `<div style="display:flex;gap:4px">${parts.join('')}</div>` : '<span style="color:var(--text-muted);font-size:12px">—</span>';
+        })()}</td>
+        <td>${statusBadge(r.status)}${(() => {
+          const rem = removalsBySpot.get(r.id);
+          return rem?.length ? `<div style="font-size:11px;color:var(--text-muted);margin-top:3px">Cleaned ${rem.length}× · last ${esc(fmtDate(rem[0].date_cleaned))}</div>` : '';
+        })()}</td>
         <td style="font-size:12px;color:var(--text-secondary)">${esc(r.owner || '—')}</td>
         <td style="font-size:12px">${esc(r.surface_type || '—')}</td>
         <td>${r.difficulty ? diffBadge(r.difficulty) : '—'}</td>
@@ -171,6 +204,36 @@ function renderTable(root) {
       if (entry) openEntryModal(entry, root);
     });
   });
+}
+
+// Every removal, linked to a logged spot or not. The search box filters it too.
+function renderRemovals(root) {
+  const box = root.querySelector('#gl-removals');
+  if (!box) return;
+  const q = root.querySelector('#gl-search')?.value.toLowerCase() || '';
+  const spotName = id => {
+    const s = allEntries.find(e => e.id === id);
+    return s ? (s._near || s.location || `spot ${id}`) : 'Not logged';
+  };
+  const rows = allRemovals.filter(r => !q ||
+    `${r.property} ${r.method} ${r.notes || ''} ${r.graffiti_id ? spotName(r.graffiti_id) : ''}`.toLowerCase().includes(q));
+  if (!rows.length) {
+    box.innerHTML = `<div class="empty-state">${allRemovals.length ? 'No removals match the search.' : 'No removals logged yet. Use Removal on the Field page.'}</div>`;
+    return;
+  }
+  box.innerHTML = `<table class="data-table">
+    <thead><tr><th>Date</th><th>Business or property</th><th>Method</th><th>Minutes</th><th>After</th><th>Logged spot</th><th>Notes</th></tr></thead>
+    <tbody>${rows.map(r => `<tr>
+      <td style="white-space:nowrap">${esc(fmtDate(r.date_cleaned))}</td>
+      <td>${esc(r.property)}</td>
+      <td>${esc(r.method)}</td>
+      <td>${r.minutes ?? '—'}</td>
+      <td>${r.after_photo ? thumb(r.after_photo, '') : '—'}</td>
+      <td style="font-size:12px">${r.graffiti_id ? esc(spotName(r.graffiti_id)) : '<span style="color:var(--text-muted)">Not logged</span>'}</td>
+      <td style="font-size:12px;color:var(--text-muted)">${esc(r.notes || '—')}</td>
+    </tr>`).join('')}</tbody>
+  </table>
+  <div class="sv-muted" style="margin-top:8px;font-size:12px">${rows.length} removal${rows.length === 1 ? '' : 's'} · ${new Set(rows.map(r => r.property.trim().toLowerCase())).size} businesses or properties</div>`;
 }
 
 function openEntryModal(entry, root) {

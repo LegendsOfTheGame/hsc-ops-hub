@@ -334,6 +334,39 @@ async function init() {
   }
 }
 
+// ── Drag to pan wide tables (mouse) ──────────────────────────────────────────
+// A finger swipe scrolls a wide table sideways; a mouse drag only selected text
+// (Haven's recording, 3 Dec 2026). Pressing on a table that is wider than its
+// box and dragging sideways now pans it. Links, buttons and inputs still click.
+document.addEventListener('mousedown', e => {
+  if (e.button !== 0 || e.target.closest('a, button, input, select, textarea, label')) return;
+  const box = [e.target.closest('.data-table'), e.target.closest(':has(> .data-table)')]
+    .find(el => el && el.scrollWidth > el.clientWidth + 1);
+  if (!box) return;
+  const startX = e.clientX, startLeft = box.scrollLeft;
+  let panning = false;
+  const move = ev => {
+    const dx = ev.clientX - startX;
+    if (!panning && Math.abs(dx) < 6) return;
+    if (!panning) { panning = true; box.style.cursor = 'grabbing'; window.getSelection()?.removeAllRanges(); }
+    ev.preventDefault();
+    box.scrollLeft = startLeft - dx;
+  };
+  const up = () => {
+    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mouseup', up);
+    box.style.cursor = '';
+    // A pan is not a click: stop the release from opening a row
+    if (panning) {
+      const eat = ev => ev.stopPropagation();
+      document.addEventListener('click', eat, { capture: true, once: true });
+      setTimeout(() => document.removeEventListener('click', eat, { capture: true }), 0); // no click came: drop it
+    }
+  };
+  document.addEventListener('mousemove', move);
+  document.addEventListener('mouseup', up);
+});
+
 function boot() {
   const user = getAuthUser();
   const role = getRole();

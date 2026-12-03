@@ -15,6 +15,14 @@ export async function renderReports(root) {
     ${reportCardHtml(getRole() === 'admin')}
     ${wasteCardHtml()}
     <div class="card">
+      <div class="card-title">Graffiti Removals</div>
+      <div class="toolbar" style="flex-wrap:wrap;gap:8px">
+        <label style="font-size:12px;color:var(--text-muted)">From <input type="date" id="rm-from" value="${new Date().getFullYear()}-01-01"></label>
+        <label style="font-size:12px;color:var(--text-muted)">To <input type="date" id="rm-to" value="${localDateStr()}"></label>
+      </div>
+      <div id="removal-report"><div class="loading">Loading…</div></div>
+    </div>
+    <div class="card">
       <div class="card-title">Export Options</div>
       <div style="display:flex;flex-direction:column;gap:12px;">
         <div style="display:flex;align-items:center;justify-content:space-between;padding:12px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:6px;">
@@ -40,6 +48,7 @@ export async function renderReports(root) {
   `;
 
   mountWasteReport(root);
+  mountRemovalReport(root);
   mountReportCard(root, loadWaste);
   // Weekly stats post: opens Branded Post on the "Weekly stats" layout for this date's Sun–Sat week
   root.querySelector('#pr-stats')?.addEventListener('click', () => {
@@ -54,6 +63,52 @@ export async function renderReports(root) {
   const preview = root.querySelector('#rpt-preview');
   if (!preview) return;
   preview.innerHTML = `<p style="font-size:13px;color:var(--text-muted);">${rows.length} total entries · ${rows.filter(r => r.status === 'Pending').length} pending · ${rows.filter(r => r.status === 'Reported to City').length} reported to city</p>`;
+}
+
+// ── Graffiti removals ────────────────────────────────────────────────────────
+// Answers Nadine's two questions (Nov 2026): how many removals, and for how
+// many businesses. Counts only. Removal records start 3 Dec 2026, so earlier
+// dates show nothing; the 2026 season estimate stays a separate figure.
+
+async function mountRemovalReport(root) {
+  const { data, error } = await select('graffiti_removals', { order: 'date_cleaned', ascending: true });
+  const box = root.querySelector('#removal-report');
+  if (!box) return;
+  if (error) { box.innerHTML = '<div class="empty-state">Could not load removals.</div>'; return; }
+  const all = data || [];
+  const draw = () => {
+    const from = root.querySelector('#rm-from').value, to = root.querySelector('#rm-to').value;
+    const rows = all.filter(r => (!from || r.date_cleaned >= from) && (!to || r.date_cleaned <= to));
+    if (!rows.length) {
+      box.innerHTML = `<div class="empty-state">No removals in this date range.${all.length ? '' : ' Removal records start on 3 Dec 2026.'}</div>`;
+      return;
+    }
+    const places = new Set(rows.map(r => r.property.trim().toLowerCase())).size;
+    const timed = rows.filter(r => r.minutes != null);
+    const minutes = timed.reduce((s, r) => s + r.minutes, 0);
+    const byMethod = ['Wipes', 'Gobbler', 'Paint-over'].map(m => `${m} ${rows.filter(r => r.method === m).length}`).join(' · ');
+    const months = {};
+    for (const r of rows) {
+      const m = r.date_cleaned.slice(0, 7);
+      (months[m] ||= []).push(r);
+    }
+    box.innerHTML = `<div class="waste-stats">
+        ${stat(n0(rows.length), 'removals', byMethod)}
+        ${stat(n0(places), 'businesses or properties', 'counted by the name logged')}
+        ${timed.length ? stat(`${n1(minutes / 60)} hrs`, 'time on removals', `${n0(timed.length)} of ${n0(rows.length)} timed`) : stat('—', 'time on removals', 'none timed')}
+        ${stat(n0(rows.filter(r => r.graffiti_id).length), 'from logged spots', `${n0(rows.filter(r => !r.graffiti_id).length)} not logged first`)}
+      </div>
+      <table class="data-table">
+        <thead><tr><th>Month</th><th>Removals</th><th>Businesses or properties</th><th>Minutes</th></tr></thead>
+        <tbody>${Object.keys(months).sort().map(m => {
+          const rs = months[m], [y, mo] = m.split('-');
+          return `<tr><td>${MONTHS[+mo - 1]} ${y}</td><td>${rs.length}</td><td>${new Set(rs.map(r => r.property.trim().toLowerCase())).size}</td><td>${rs.reduce((s, r) => s + (r.minutes || 0), 0)}</td></tr>`;
+        }).join('')}</tbody>
+      </table>`;
+  };
+  root.querySelector('#rm-from').addEventListener('change', draw);
+  root.querySelector('#rm-to').addEventListener('change', draw);
+  draw();
 }
 
 // ── BIA waste report ─────────────────────────────────────────────────────────
