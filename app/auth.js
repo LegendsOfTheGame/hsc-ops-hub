@@ -139,7 +139,10 @@ export function getAuthUser() {
 // Returns 'admin' | 'field' | 'bia' — defaults to 'admin' if not set
 export function getRole() {
   const user = getAuthUser();
-  return user?.user_metadata?.role || 'admin';
+  // app_metadata, not user_metadata: a user can change their own user_metadata,
+  // but only the server can set app_metadata. The RLS policies read the same
+  // field (public.app_role()), so the menus and the data always agree.
+  return user?.app_metadata?.role || 'admin';
 }
 
 // Returns true if the user is authenticated and session hasn't timed out

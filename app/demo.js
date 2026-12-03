@@ -34,7 +34,7 @@ const json = (body, status = 200) =>
 function demoSession() {
   return {
     token: 'demo', refresh: null, expires: Date.now() + 365 * 864e5,
-    user: { id: 'demo', email: GUEST_EMAIL, user_metadata: { role: 'admin', name: 'Guest (demo)' } },
+    user: { id: 'demo', email: GUEST_EMAIL, app_metadata: { role: 'admin' }, user_metadata: { name: 'Guest (demo)' } },
   };
 }
 
