@@ -6,6 +6,12 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="HSC Ops">
+  <!-- Web app manifest: "Add to Home Screen" opens as a standalone app. Apple
+       Web Push needs it. Icons are made from brand-icon.png on the app colour. -->
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+  <meta name="theme-color" content="#1a1a2e">
   <title>HSC Ops Hub</title>
   <link rel="stylesheet" href="style.css" id="main-css">
 </head>
@@ -28,7 +34,7 @@
         <div class="login-error" id="login-error"></div>
         <button type="submit" class="btn btn-primary login-submit" id="login-btn">Sign In</button>
       </form>
-      <div class="login-footer">Session expires after 60 minutes of inactivity.</div>
+      <div class="login-footer">Session expires after 60 minutes of inactivity (not while a shift is open).</div>
     </div>
   </div>
 
@@ -71,6 +77,7 @@
         <a class="nav-item" data-page="bia">           <span class="nav-icon">🚨</span> BIA Jobs</a>
         <a class="nav-item" data-page="bylaw">        <span class="nav-icon">⚖️</span> Bylaw Reports</a>
         <div class="nav-divider"></div>
+        <a class="nav-item" data-page="clients">       <span class="nav-icon">🤝</span> Clients</a>
         <a class="nav-item" data-page="sites">         <span class="nav-icon">🏚️</span> Client Sites</a>
         <a class="nav-item" data-page="outreach">      <span class="nav-icon">📣</span> Outreach <span class="nav-badge nav-badge-amber" id="badge-outreach" hidden></span></a>
         <a class="nav-item" data-page="branded">       <span class="nav-icon">🖼️</span> Branded Post</a>
@@ -94,7 +101,7 @@
              MINOR stops at 99 — the bump after x.99.z is (x+1).0.0.
              The commit and update time come from version.json at load. -->
         <div style="margin-top:8px">HSC Business Services<br>
-          <span id="app-version" data-version="2.32.0">v2.32.0</span><br>
+          <span id="app-version" data-version="2.33.0">v2.33.0</span><br>
           <span id="app-build"></span>
         </div>
       </div>

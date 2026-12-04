@@ -1,5 +1,5 @@
 import { select, insert, update, remove } from '../db.js';
-import { showToast, openModal, closeModal, localDateStr, fmtDate, fmtDateTime, esc } from '../utils.js';
+import { showToast, openModal, closeModal, localDateStr, fmtDate, fmtDateTime, esc, withMap } from '../utils.js';
 
 const STATUSES = ['Open','In Progress','Complete','Cancelled'];
 
@@ -40,7 +40,7 @@ function renderTable(root) {
         return `<tr style="${overdue ? 'background:rgba(231,76,60,0.05)' : ''}">
           <td style="white-space:nowrap">${fmtDateTime(j.created_at)}</td>
           <td>${esc(j.description || '—')}</td>
-          <td style="font-size:12px">${esc(j.location || '—')}</td>
+          <td style="font-size:12px">${j.location ? withMap(j.location) : '—'}</td>
           <td>${statusBadge(j.status)}</td>
           <td style="font-size:12px;${overdue ? 'color:var(--danger)' : ''}">${fmtDate(j.due_date)}${overdue ? ' ⚠' : ''}</td>
           <td><button class="btn btn-sm btn-secondary" data-id="${esc(j.id)}">Edit</button></td>

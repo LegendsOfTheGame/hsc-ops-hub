@@ -1,5 +1,5 @@
 import { select, update } from '../db.js';
-import { navigate, fmtDate, showToast, esc, localDateStr, fullRouteDue, TURN_FULL, TURN_SHORT } from '../utils.js';
+import { navigate, fmtDate, showToast, esc, localDateStr, fullRouteDue, TURN_FULL, TURN_SHORT, withMap } from '../utils.js';
 import { pinchClosed } from '../route-math.js';
 
 const DAY_NAMES   = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
@@ -424,7 +424,7 @@ async function loadBylawTodo(root) {
         <div class="bylaw-todo-check">☐</div>
         <div class="bylaw-todo-info">
           <div class="bylaw-todo-cat">${esc(r.category)}</div>
-          <div class="bylaw-todo-addr">${esc(r.address)}</div>
+          <div class="bylaw-todo-addr">${withMap(r.address)}</div>
           ${detail ? `<div class="bylaw-todo-detail">${esc(detail)}</div>` : ''}
           <div class="bylaw-todo-date">${esc(r.date || '')}</div>
         </div>

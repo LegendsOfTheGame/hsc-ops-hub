@@ -1,5 +1,5 @@
 import { select, insert, update } from '../db.js';
-import { showToast, localDateStr, openModal, closeModal, shrinkPhoto, esc } from '../utils.js';
+import { showToast, localDateStr, openModal, closeModal, shrinkPhoto, esc, withMap } from '../utils.js';
 import { FINES, FINES_SOURCE } from '../bylaw-fines.js';
 import { uploadPhoto } from '../photos.js';
 const CITY_URL  = 'https://services.my.hamilton.ca/reportaproblem/';
@@ -689,7 +689,7 @@ async function loadBylawList(root) {
             <td>${esc(r.category)}</td>
             <td style="white-space:nowrap;font-size:12px" title="${esc(r.fields?.bylaw?.offence || '')}">${
               r.fields?.bylaw === 'unsure' ? 'Not sure' : esc(r.fields?.bylaw?.section || '—')}</td>
-            <td>${esc(r.address)}</td>
+            <td>${withMap(r.address)}</td>
             <td style="font-size:12px;font-family:monospace">${esc(r.city_reference || '—')}</td>
             <td>
               ${r.submitted_to_city

@@ -1,10 +1,11 @@
 import { isDemo, tryDemoLogin, exitDemo } from './demo.js'; // must stay first: installs the demo guards
 import { select, insert } from './db.js';
-import { isAuthenticated, login, logout, startActivityWatcher, getAuthUser, getRole } from './auth.js';
+import { isAuthenticated, login, logout, startActivityWatcher, getAuthUser, getRole, isGod } from './auth.js';
 import { showToast, localDateStr, openModal, closeModal, initChips, chipValue, esc,
          TURN_FULL, TURN_SHORT, fullRouteDue } from './utils.js';
 import { renderHome, shiftPlan } from './pages/home.js';
 import { askAgreement }    from './agreement.js';
+import { startSideCheck, stopSideCheck, listenForSideChecks } from './side-check.js';
 import { renderField }     from './pages/field.js';
 import { renderGraffiti }  from './pages/graffiti.js';
 import { renderSites }     from './pages/sites.js';
@@ -22,8 +23,9 @@ import { renderSurvey }    from './pages/survey.js';
 import { renderBranded }   from './pages/branded.js';
 import { renderOwners }    from './pages/owners.js';
 import { renderHotspots }  from './pages/hotspots.js';
+import { renderClients }   from './pages/clients.js';
 import { startOutbox }     from './outbox.js';
-import { PUNCH_KEY, getPunch, loadClients, lastClientId, rememberClient } from './shift-client.js';
+import { PUNCH_KEY, getPunch, loadClients, lastClientId, rememberClient, START_POINTS, lastStartId, rememberStart, startPoint, onBreak } from './shift-client.js';
 
 const PAGES = {
   home:      renderHome,
@@ -44,6 +46,7 @@ const PAGES = {
   branded:   renderBranded,
   owners:    renderOwners,
   hotspots:  renderHotspots,
+  clients:   renderClients, // admin only: not in ROLE_PAGES
 };
 
 // ── Roles ─────────────────────────────────────────────────────────────────────
@@ -245,7 +248,59 @@ async function askClient() {
   });
 }
 
+// Start Shift, Barton shifts only: where on Barton does this shift start?
+// (Haven, 4 Dec 2026.) Everyone but Haven is asked; Haven always starts at
+// home. The start gives the side of Barton and the walking direction.
+// Resolves to a START_POINTS entry, or null if the dialog is closed (no shift starts).
+async function askStart() {
+  const last = lastStartId();
+  const preset = START_POINTS.some(p => p.id === last) ? last : START_POINTS[0].id;
+  return new Promise(resolve => {
+    let done = false;
+    const finish = v => { if (done) return; done = true; resolve(v); };
+    const chip = p => `<button class="chip${p.id === preset ? ' selected' : ''}" data-value="${p.id}">${esc(p.label)}</button>`;
+    const sideText = p => `${p.side === 'N' ? 'North' : 'South'} side, walking ${p.heading === 'W' ? 'west' : 'east'}`;
+    openModal(`
+      <div class="modal-header">
+        <h2>Start Shift</h2>
+        <button class="modal-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label>Starting at</label>
+          <div class="chip-group" id="start-pick">
+            ${START_POINTS.map(chip).join('')}
+          </div>
+          <div class="gps-hint" id="start-hint">${esc(sideText(startPoint(preset)))}</div>
+        </div>
+        <div class="btn-group">
+          <button class="btn btn-primary" id="start-save">Start Shift</button>
+          <button class="btn btn-secondary" id="start-cancel">Cancel</button>
+        </div>
+      </div>`, box => {
+      const group = box.querySelector('#start-pick');
+      const hint  = box.querySelector('#start-hint');
+      initChips(group);
+      group.addEventListener('click', () => {
+        const p = startPoint(chipValue(group));
+        hint.textContent = p ? sideText(p) : '';
+      });
+      box.closest('.modal-backdrop').addEventListener('click', e => {
+        if (e.target.classList.contains('modal-backdrop') || e.target.closest('.modal-close')) finish(null);
+      });
+      box.querySelector('#start-cancel').addEventListener('click', () => { closeModal(); finish(null); });
+      box.querySelector('#start-save').addEventListener('click', () => {
+        const p = startPoint(chipValue(group));
+        if (!p) { showToast('Pick where you start', 'error'); return; }
+        closeModal();
+        finish(p);
+      });
+    });
+  });
+}
+
 let redrawPunch = null; // set once: boot() runs again after each sign-in on the same page
+window.addEventListener('hsc:break', () => redrawPunch?.()); // Field page Break button
 
 function initPunchClock() {
   if (redrawPunch) { redrawPunch(); return; }
@@ -279,6 +334,7 @@ function initPunchClock() {
       return;
     }
     localStorage.removeItem(PUNCH_KEY);
+    if (punch.check) stopSideCheck(); // no more side check notifications
     const at = endTime.toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' });
     if (auto) showToast(`Shift ended automatically at ${at} — ${hours.toFixed(2)} hrs`, 'info', 6000);
     else      showToast(`Shift saved — ${hours.toFixed(2)} hrs`);
@@ -296,11 +352,12 @@ function initPunchClock() {
     const ms = Date.now() - new Date(punch.start).getTime();
     const h  = Math.floor(ms / 3600000);
     const m  = Math.floor((ms % 3600000) / 60000);
-    elapsed.textContent = `${h}:${String(m).padStart(2,'0')}`;
+    elapsed.textContent = `${h}:${String(m).padStart(2,'0')}${onBreak() ? ' · on break' : ''}`; // break time still counts in shift hours
   }
 
   function updateDisplay() {
     const punch = getPunch();
+    window.dispatchEvent(new Event('hsc:punch')); // Field page: Break button
     if (punch) {
       btn.textContent = 'End Shift';
       btn.classList.add('active');
@@ -325,15 +382,27 @@ function initPunchClock() {
       const client = await askClient();
       if (!client) return; // dialog closed: no shift starts
       rememberClient(client.id);
+      // Barton shifts: everyone but Haven picks a start position
+      let start = null;
+      if (client.id === ROUTE_CLIENT_ID && !isGod()) {
+        start = await askStart();
+        if (!start) return; // dialog closed: no shift starts
+        rememberStart(start.id);
+      }
       const now = new Date();
-      localStorage.setItem(PUNCH_KEY, JSON.stringify({
+      const onBarton = client.id === ROUTE_CLIENT_ID;
+      const newPunch = {
         start: now.toISOString(),
         date: localDateStr(now),
         agreement: check.agreement,
         client_id: client.id,
         client_name: client.name,
-      }));
-      showToast(`Shift started: ${client.name}`);
+        ...(start ? { start_point: start.id, side: start.side } : {}),
+        ...(onBarton ? { check: true } : {}), // Barton shifts get the side check notifications
+      };
+      localStorage.setItem(PUNCH_KEY, JSON.stringify(newPunch));
+      if (onBarton) startSideCheck(newPunch);
+      showToast(`Shift started: ${client.name}${start ? ` at ${start.label}` : ''}`);
     } else {
       // The turnaround is a Barton route question: ask it only on a Barton
       // Village shift, or an open shift with no client saved (started before 4 Dec 2026)
@@ -360,10 +429,27 @@ function initPunchClock() {
 
 // ── Router ────────────────────────────────────────────────────────────────────
 
-function navigate(page) {
+// Deep links (4 Dec 2026, audit 3 option A): every page has an address in the
+// URL hash, #/graffiti, and a record can add its id, #/graffiti/52. Only ids go
+// in the address, never names. A hash never reaches the server, and sw.js
+// serves the app shell for it offline. isPageAllowed() stays the one check.
+const hashFor = (page, id) => `#/${page}${id != null ? `/${id}` : ''}`;
+
+function parseHash(hash = location.hash) {
+  const m = /^#\/([a-z]+)(?:\/(\d+))?\/?$/.exec(hash);
+  return m ? { page: m[1], id: m[2] ? Number(m[2]) : null } : null;
+}
+
+// Each tap on a page adds one history entry (pushState, which does not fire
+// hashchange), so the phone's back button returns to the page before.
+function navigate(page, id = null) {
   if (!PAGES[page]) return;
   if (!isPageAllowed(page)) return;
+  if (location.hash !== hashFor(page, id)) history.pushState(null, '', hashFor(page, id));
+  showPage(page, id);
+}
 
+function showPage(page, id = null) {
   document.querySelectorAll('.nav-item').forEach(el =>
     el.classList.toggle('active', el.dataset.page === page));
   document.querySelectorAll('.mobile-nav-item').forEach(el =>
@@ -371,11 +457,31 @@ function navigate(page) {
 
   const root = document.getElementById('page-root');
   root.innerHTML = '';
-  PAGES[page](root);
+  PAGES[page](root, id); // pages with record links read id; the others ignore it
 
   closeSidebar();
   document.querySelector('.main-content').scrollTop = 0;
 }
+
+// The page an address asks for, or the role's start page when the address is
+// empty, unknown or not open to this login (then the address is corrected in
+// place, so back does not loop to the refused page).
+function routeFromHash(startPage) {
+  const want = parseHash();
+  if (want && PAGES[want.page] && isPageAllowed(want.page)) { showPage(want.page, want.id); return; }
+  if (want && PAGES[want.page]) showToast('That page is not open to this login');
+  history.replaceState(null, '', hashFor(startPage));
+  showPage(startPage);
+}
+
+let routeStart = null; // the signed-in role's start page; null = no pages (signed out or no role)
+
+// Back / forward, or an address typed or opened while the app is running
+window.addEventListener('hashchange', () => {
+  if (!routeStart || !getAuthUser()) return;
+  closeModal(); // back from an open dialog leaves it, not just the page under it
+  routeFromHash(routeStart);
+});
 
 window.__hscNavigate = navigate;
 
@@ -522,6 +628,7 @@ document.addEventListener('mousedown', e => {
   document.addEventListener('mouseup', up);
 });
 
+let sideListen = false;
 function boot() {
   const user = getAuthUser();
   const role = getRole();
@@ -531,18 +638,22 @@ function boot() {
 
   applyRole(role);
   initPunchClock();
+  if (!sideListen) { sideListen = true; listenForSideChecks(); } // side check notification taps
   startOutbox(); // field saves waiting on this phone: counter + automatic upload
 
   // A login without a role (or with an unknown one) gets no pages: the database
   // gives it no rows either. Haven sets the role in Supabase app_metadata.
   if (role !== 'admin' && !ROLE_PAGES[role]) {
+    routeStart = null;
     document.getElementById('page-root').innerHTML = `<div class="empty-state"><div class="icon">🔒</div>This login has no access yet. Ask Haven to set it up.</div>`;
     startActivityWatcher(handleSessionTimeout);
     return;
   }
 
-  const startPage = role === 'bia' ? 'reports' : 'home';
-  navigate(startPage);
+  // Opens the page in the address (a deep link survives the sign-in screen),
+  // else the start page: Reports for a BIA login, Home for the others
+  routeStart = role === 'bia' ? 'reports' : 'home';
+  routeFromHash(routeStart);
 
   if (role === 'admin') updateInboxBadge();
   startActivityWatcher(handleSessionTimeout);

@@ -3,7 +3,8 @@ import { showToast, openModal, closeModal, getGPS, coordsStr, initChips, chipVal
 import { enqueue, flushOutbox, outboxItems } from '../outbox.js';
 import { ALECTRA_OWNER, ASSET_RE, nearestAddress } from '../alectra.js';
 import { getRole } from '../auth.js';
-import { tagClient } from '../shift-client.js';
+import { tagClient, getPunch, onBreak, toggleBreak, workMsSince } from '../shift-client.js';
+import { sideChecksOn, enableSideChecks, askSide, testSideCheck } from '../side-check.js';
 
 const SURFACES   = ['Brick','Metal','Glass','Plastic','Concrete','Wood','Other'];
 const SEVERITIES = ['Minor','Moderate','Major'];
@@ -112,6 +113,41 @@ function startNewBag() {
   saveCurrentBag({ start: new Date().toISOString(), counts: {}, brands: {}, log: [] });
 }
 
+// Bag Drop form draft (4 Dec 2026). iOS can throw the page out of memory
+// (often when the camera opens) and reload it. The tally lives in BAG_KEY and
+// survived, but the typed weight did not: bags 280 and 281 saved with no
+// weight that way. Everything typed in the open form is kept here, per bag
+// (bag.start), and comes back when the form opens again. Cleared on save or
+// Cancel. The photo is kept too when it fits in storage.
+const BAG_DRAFT_KEY = 'hsc2_bag_draft';
+const DRAFT_MAX_AGE = 6 * 3600_000;
+function loadBagDraft(bagStart) {
+  try {
+    const d = JSON.parse(localStorage.getItem(BAG_DRAFT_KEY));
+    if (d && d.bagStart === (bagStart || null) && Date.now() - d.at < DRAFT_MAX_AGE) return d;
+  } catch {}
+  return null;
+}
+function saveBagDraft(d) {
+  try { localStorage.setItem(BAG_DRAFT_KEY, JSON.stringify(d)); }
+  catch { // storage full: keep the typed fields, drop the photo
+    try { localStorage.setItem(BAG_DRAFT_KEY, JSON.stringify({ ...d, photo: null })); } catch {}
+  }
+}
+function clearBagDraft() { try { localStorage.removeItem(BAG_DRAFT_KEY); } catch {} }
+
+// The nearest mapped bin is picked for you only when the pick is safe
+// (4 Dec 2026: a fix 35 m off put bag 279 at the bin across the street).
+// Rules: the bin is within 30 m; the phone says ±20 m or better; and no
+// second bin is nearly as close (the gap must be at least 10 m, or the GPS
+// error if that is larger). Returns the bin, or the reason it was not picked.
+function autoPickBin(near, acc) {
+  if (!near[0] || near[0].m > 30) return { why: '' };
+  if (acc != null && acc > 20) return { why: `GPS is unsure (±${acc} m) — tap the bin you used` };
+  if (near[1] && near[1].m - near[0].m < Math.max(10, acc || 0)) return { why: 'Two bins are about as close — tap the one you used' };
+  return { bin: near[0] };
+}
+
 function addTap(key, brand = null) {
   const bag = getCurrentBag();
   if (!bag.start) bag.start = new Date().toISOString(); // first pickup starts the bag
@@ -208,6 +244,8 @@ function foldMerged(bag) {
 
 let bagTicker = null;
 let refreshBagCard = () => {}; // redraws the Current Bag card; set while the Field page is open
+// Start Shift / End Shift (app.js) send this, so the Break button shows or hides at once
+window.addEventListener('hsc:punch', () => refreshBagCard());
 let todayLogged = {};         // item_counts of today's saved bags, summed by item key (loadFieldHistory)
 
 let propertiesCache = null;
@@ -259,8 +297,12 @@ export async function renderField(root) {
           <div class="card-title" style="margin-bottom:2px">Current Bag</div>
           <div class="current-bag-timer" id="bag-timer">Not started</div>
         </div>
-        <button class="btn btn-sm btn-secondary" id="bag-restart">Start Bag</button>
+        <div class="current-bag-btns">
+          <button class="btn btn-sm btn-secondary" id="bag-break" hidden>Break</button>
+          <button class="btn btn-sm btn-secondary" id="bag-restart">Start Bag</button>
+        </div>
       </div>
+      <div class="side-row" id="side-row" hidden></div>
       <div class="tally-grid" id="bag-tally">
         ${LITTER_ITEMS.map(i => `
           <div class="tally-item">
@@ -344,6 +386,36 @@ export async function renderField(root) {
 function mountCurrentBag(root) {
   const timerEl = root.querySelector('#bag-timer');
   const restart = root.querySelector('#bag-restart');
+  const breakBtn = root.querySelector('#bag-break');
+  const sideRow  = root.querySelector('#side-row');
+
+  // Side of Barton for this shift, and the side check notifications (side-check.js)
+  let sideKey = '';
+  function drawSide() {
+    if (!sideRow.isConnected) { window.removeEventListener('hsc:side', drawSide); return; }
+    const p = getPunch();
+    sideRow.hidden = !p?.check;
+    if (!p?.check) return;
+    const key = `${p.side}|${sideChecksOn()}`;
+    if (key === sideKey) return; // the bag timer calls this every 15 s: redraw only on a change
+    sideKey = key;
+    const side = p.side === 'S' ? 'South side' : 'North side';
+    sideRow.innerHTML = `<span>📍 ${side}</span>
+      <button class="btn btn-sm btn-secondary" data-act="side">Change</button>
+      ${sideChecksOn()
+        ? '<button class="btn btn-sm btn-secondary" data-act="test">🔔 Test</button>'
+        : '<button class="btn btn-sm btn-primary" data-act="on">🔔 Turn on side checks</button>'}`;
+  }
+  sideRow.addEventListener('click', async e => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'side') askSide();
+    if (act === 'on' && await enableSideChecks()) drawSide();
+    if (act === 'test') {
+      const r = await testSideCheck();
+      showToast(r.ok ? 'Test sent — it should arrive in a few seconds' : 'Test not sent — is a shift open, with signal?', r.ok ? 'info' : 'error');
+    }
+  });
+  window.addEventListener('hsc:side', drawSide);
 
   // Timer text only — cheap, runs on the interval. Counters redraw only on taps.
   function refreshTimer() {
@@ -355,8 +427,16 @@ function mountCurrentBag(root) {
     }
     if (document.hidden) return;
     const bag = getCurrentBag();
+    // Break (Haven, 4 Dec 2026): only while a shift is open. Shift hours keep
+    // counting; the bag timer leaves break time out.
+    breakBtn.hidden = !getPunch();
+    drawSide();
+    const resting = onBreak();
+    breakBtn.textContent = resting ? 'End Break' : 'Break';
+    breakBtn.classList.toggle('btn-primary', resting);
+    breakBtn.classList.toggle('btn-secondary', !resting);
     if (bag.start) {
-      timerEl.textContent = `⏱ ${fmtElapsed(Date.now() - new Date(bag.start).getTime())} on this bag`;
+      timerEl.textContent = `⏱ ${fmtElapsed(workMsSince(bag.start))} on this bag${resting ? ' · on break, timer stopped' : ''}`;
       restart.textContent = 'Cancel Bag';
     } else {
       timerEl.textContent = 'Not started — tap Start Bag or tally an item';
@@ -375,6 +455,14 @@ function mountCurrentBag(root) {
     }
     drawTodayItems(root);
   }
+
+  breakBtn.addEventListener('click', () => {
+    const now = toggleBreak();
+    if (now === null) { showToast('No shift open', 'error'); return; }
+    window.dispatchEvent(new Event('hsc:break')); // sidebar shift timer shows "on break"
+    showToast(now ? 'On break — bag timer stopped, shift hours still count' : 'Break over — bag timer running');
+    refreshTimer();
+  });
 
   restart.addEventListener('click', () => {
     const bag = getCurrentBag();
@@ -541,7 +629,8 @@ async function loadFieldHistory(root, today) {
   if (!hist) return;
   if (!rows.length) { hist.innerHTML = '<div class="empty-state">Nothing logged yet today.</div>'; return; }
   const binLabel = new Map((await dropBins()).map(b => [b.id, b.label]));
-  const dropText = r => r.type !== 'bag_drop' ? ''
+  const dropText = r => r.type === 'bin_full' ? (r.drop_point_id ? `${binLabel.get(r.drop_point_id) || `bin #${r.drop_point_id}`} · ` : '')
+    : r.type !== 'bag_drop' ? ''
     : r.drop_point_id ? `→ ${binLabel.get(r.drop_point_id) || `bin #${r.drop_point_id}`} · `
     : r.drop_spot && (r.drop_spot !== 'Home bin' || getRole() === 'admin') ? `→ ${r.drop_spot} · ` : '';
 
@@ -581,7 +670,7 @@ function now() {
 function openBagModal(root) {
   const bag = getCurrentBag();
   const start = bag.start || bagStartFallback();
-  const startMins = start ? Math.max(1, Math.round((Date.now() - new Date(start).getTime()) / 60000)) : '';
+  const startMins = start ? Math.max(1, Math.round(workMsSince(start) / 60000)) : ''; // breaks left out
   const startHint = bag.start
     ? `From bag timer (started ${new Date(bag.start).toLocaleTimeString('en-CA', { hour: '2-digit', minute: '2-digit' })})`
     : start ? 'From shift start — no bag timer was running' : 'No timer running — enter an estimate';
@@ -675,48 +764,54 @@ function openBagModal(root) {
   `;
 
   openModal(html, box => {
-    box.querySelector('#bag-cancel').addEventListener('click', closeModal);
+    box.querySelector('#bag-cancel').addEventListener('click', () => { clearBagDraft(); closeModal(); });
 
     // Drop spot: the 3 mapped bins nearest the phone, the home bin (admin
     // only: it is Haven's own bin, never shown to other logins), or Other.
-    // The nearest bin is picked for you only when it is within 30 m, the
-    // same distance the Dec 2026 backfill used. A tap always wins.
+    // The nearest bin is picked for you only when autoPickBin() says the
+    // pick is safe. A tap always wins.
+    const draft = loadBagDraft(bag.start);
     const dropGroup = box.querySelector('#bag-drop');
     const dropOther = box.querySelector('#bag-drop-other');
     const dropHint  = box.querySelector('#bag-drop-hint');
     initChips(dropGroup);
-    let bins = null, here = null, dropTapped = false;
+    let bins = null, here = null, hereAcc = null, dropTapped = Boolean(draft?.dropTapped);
+    let wantDrop = draft?.drop || null; // a pick from the draft, set once its chip exists
     const drawDrops = () => {
-      const keep = chipValue(dropGroup);
+      const keep = wantDrop || chipValue(dropGroup);
       const near = bins && here ? bins.map(b => ({ ...b, m: Math.round(metresBetween(here, b)) })).sort((a, b) => a.m - b.m).slice(0, 3) : [];
       const chips = near.map(b => ({ value: `pt:${b.id}`, text: `${b.label} · ${b.m} m` }));
       if (getRole() === 'admin') chips.push({ value: 'home', text: 'Home bin' });
       chips.push({ value: 'other', text: 'Other…' });
       dropGroup.innerHTML = chips.map(c => `<button class="chip" data-value="${esc(c.value)}">${esc(c.text)}</button>`).join('');
       let pick = keep && chips.some(c => c.value === keep) ? keep : null;
-      if (!dropTapped && near[0] && near[0].m <= 30) pick = `pt:${near[0].id}`;
+      if (pick === wantDrop) wantDrop = null;
+      const auto = dropTapped ? {} : autoPickBin(near, hereAcc);
+      if (auto.bin) pick = `pt:${auto.bin.id}`;
       if (pick) setChip(dropGroup, pick);
       dropOther.hidden = chipValue(dropGroup) !== 'other';
       dropHint.textContent = !bins ? 'Finding the nearest bins…'
         : !here ? 'Nearest bins show after a GPS fix'
-        : !dropTapped && pick?.startsWith('pt:') ? 'Picked by GPS — tap another spot if the bag went somewhere else' : '';
+        : auto.bin ? 'Picked by GPS — tap another spot if the bag went somewhere else'
+        : auto.why || '';
     };
     dropGroup.addEventListener('click', e => {
       if (!e.target.closest('.chip')) return;
       dropTapped = true;
+      wantDrop = null;
       drawDrops();
     });
     dropBins().then(b => { bins = b; drawDrops(); });
     box.querySelector('#bag-location').addEventListener('change', e => {
       const p = parseLatLng(e.target.value);
-      if (p) { here = p; drawDrops(); }
+      if (p) { here = p; hereAcc = null; drawDrops(); } // a typed point is taken as exact
     });
     drawDrops();
 
     // Auto-GPS
     autoGPS(box, '#bag-location', '#bag-gps', '#bag-gps-hint', () => false, c => {
       const p = parseLatLng(coordsStr(c));
-      if (p) { here = p; drawDrops(); }
+      if (p) { here = p; hereAcc = c.acc ?? null; drawDrops(); }
     });
 
     const colorGroup = box.querySelector('#bag-color');
@@ -763,8 +858,39 @@ function openBagModal(root) {
         photoImg.src = dataUrl;
         photoImg.hidden = false;
         box.querySelector('#bag-photo-label').textContent = 'Retake';
+        keepDraft();
       } catch { showToast('Could not read that photo — try again', 'error'); }
     });
+
+    // Draft: put back what was typed before a reload, then keep it current
+    const notesInput = box.querySelector('#bag-notes');
+    const itemInputs = [...box.querySelectorAll('.tally-input input')];
+    const keepDraft = () => saveBagDraft({
+      bagStart: bag.start || null, at: Date.now(),
+      color: chipValue(colorGroup), weight: weightInput.value, unit,
+      drop: chipValue(dropGroup), dropTapped, dropOther: dropOther.value,
+      notes: notesInput.value, items: itemInputs.map(i => i.value),
+      photo: photoBase64,
+    });
+    if (draft) {
+      if (draft.color) { setChip(colorGroup, draft.color); colorGroup.dispatchEvent(new Event('click')); }
+      if (draft.unit && draft.unit !== unit) { unit = draft.unit; setChip(unitGroup, unit); }
+      weightInput.value = draft.weight || '';
+      dropOther.value = draft.dropOther || '';
+      notesInput.value = draft.notes || '';
+      if (draft.items?.length === itemInputs.length) itemInputs.forEach((inp, i) => { inp.value = draft.items[i]; });
+      if (draft.photo) {
+        photoBase64 = draft.photo;
+        photoImg.src = `data:image/jpeg;base64,${draft.photo}`;
+        photoImg.hidden = false;
+        box.querySelector('#bag-photo-label').textContent = 'Retake';
+      }
+      showWeight();
+      drawDrops();
+      showToast('Bag form restored — check it before you save');
+    }
+    box.addEventListener('input', keepDraft);
+    box.addEventListener('click', () => setTimeout(keepDraft, 0)); // after the chip handlers
 
     box.querySelector('#bag-submit').addEventListener('click', async () => {
       const color = chipValue(colorGroup);
@@ -774,8 +900,10 @@ function openBagModal(root) {
       // A half-typed or unreadable number reads as blank, and would save with no weight
       if (weightInput.validity.badInput) { showToast('Weight is not a number — check it', 'error'); weightInput.focus(); return; }
       const weightRaw = parseFloat(weightInput.value);
-      // Blank is allowed; a typed 0 or minus number would silently save as blank
-      if (weightInput.value.trim() && !(weightRaw > 0)) { showToast('Weight must be more than 0, or blank', 'error'); weightInput.focus(); return; }
+      // Weight is required (v3 design decision 1, Haven 4 Dec 2026). A blank
+      // weight used to save silently: bags 280 and 281 lost theirs that way.
+      if (!weightInput.value.trim()) { showToast('Weigh the bag — weight is required', 'error'); weightInput.focus(); return; }
+      if (!(weightRaw > 0)) { showToast('Weight must be more than 0', 'error'); weightInput.focus(); return; }
       const weightKg  = weightRaw > 0 ? toKg(weightRaw) : null;
       const lb = toLb(weightRaw);
       if (unusualWeight(lb, color) && !confirm(`You typed ${weightRaw} ${unit}. That is ${fmtWeight(weightKg)}, ${lb > ASK_OVER_LB ? 'over 25 lb' : 'under 1 kg'}.
@@ -840,6 +968,7 @@ Check the decimal point. Save this weight?`)) {
         submitBtn.disabled = false;
         return;
       }
+      clearBagDraft();
       startNewBag(); // the next bag starts now; the queued row holds this tally
       refreshBagCard(); // counters back to 0 on screen
       closeModal();
@@ -869,6 +998,11 @@ function openBinModal(root) {
         </div>
       </div>
       <div class="form-group">
+        <label>Which Bin</label>
+        <div class="chip-group" id="bin-spot"></div>
+        <div class="gps-hint" id="bin-spot-hint">Finding the nearest bins…</div>
+      </div>
+      <div class="form-group">
         <label>Container</label>
         <div class="chip-group" id="bin-type">
           ${CONTAINER_TYPES.map((t, i) => `<button class="chip${i === 0 ? ' selected' : ''}" data-value="${t}">${t}</button>`).join('')}
@@ -896,8 +1030,51 @@ function openBinModal(root) {
   openModal(html, box => {
     box.querySelector('#bin-cancel').addEventListener('click', closeModal);
     initChips(box.querySelector('#bin-fill'));
-    initChips(box.querySelector('#bin-type'));
-    autoGPS(box, '#bin-location', '#bin-gps', '#bin-gps-hint');
+    const typeGroup = box.querySelector('#bin-type');
+    initChips(typeGroup);
+
+    // Which bin (4 Dec 2026): the same nearest-bin chips as Bag Drop, so a
+    // full bin links to its mapped bin (drop_point_id) and counts per bin are
+    // possible. No Home bin here: it is a bag drop spot, not a bin HSC reports.
+    // A mapped bin sets Container from its kind; a later Container tap wins.
+    const spotGroup = box.querySelector('#bin-spot');
+    const spotHint  = box.querySelector('#bin-spot-hint');
+    initChips(spotGroup);
+    let bins = null, here = null, hereAcc = null, spotTapped = false, typeTapped = false;
+    const drawSpots = () => {
+      const keep = chipValue(spotGroup);
+      const near = bins && here ? bins.map(b => ({ ...b, m: Math.round(metresBetween(here, b)) })).sort((a, b) => a.m - b.m).slice(0, 3) : [];
+      const chips = near.map(b => ({ value: `pt:${b.id}`, text: `${b.label} · ${b.m} m` }));
+      chips.push({ value: 'other', text: 'Not a mapped bin' });
+      spotGroup.innerHTML = chips.map(c => `<button class="chip" data-value="${esc(c.value)}">${esc(c.text)}</button>`).join('');
+      let pick = keep && chips.some(c => c.value === keep) ? keep : null;
+      const auto = spotTapped ? {} : autoPickBin(near, hereAcc);
+      if (auto.bin) pick = `pt:${auto.bin.id}`;
+      if (pick) setChip(spotGroup, pick);
+      const bin = bins?.find(b => `pt:${b.id}` === chipValue(spotGroup));
+      if (bin && !typeTapped && CONTAINER_TYPES.includes(bin.kind)) setChip(typeGroup, bin.kind);
+      spotHint.textContent = !bins ? 'Finding the nearest bins…'
+        : !here ? 'Nearest bins show after a GPS fix'
+        : auto.bin ? 'Picked by GPS — tap another bin if this is not the one'
+        : auto.why || '';
+    };
+    spotGroup.addEventListener('click', e => {
+      if (!e.target.closest('.chip')) return;
+      spotTapped = true;
+      drawSpots();
+    });
+    typeGroup.addEventListener('click', e => { if (e.target.closest('.chip')) typeTapped = true; });
+    dropBins().then(b => { bins = b; drawSpots(); });
+    box.querySelector('#bin-location').addEventListener('change', e => {
+      const p = parseLatLng(e.target.value);
+      if (p) { here = p; hereAcc = null; drawSpots(); } // a typed point is taken as exact
+    });
+    drawSpots();
+
+    autoGPS(box, '#bin-location', '#bin-gps', '#bin-gps-hint', () => false, c => {
+      const p = parseLatLng(coordsStr(c));
+      if (p) { here = p; hereAcc = c.acc ?? null; drawSpots(); }
+    });
 
     box.querySelector('#bin-submit').addEventListener('click', async () => {
       // No default: with Full pre-selected, a skipped choice was saved as Full
@@ -917,6 +1094,7 @@ function openBinModal(root) {
         location: box.querySelector('#bin-location').value.trim() || null,
         fill_level: fill,
         container_type: container,
+        drop_point_id: chipValue(spotGroup)?.startsWith('pt:') ? +chipValue(spotGroup).slice(3) : null,
         notes: `${fill} ${container.toLowerCase()}` + (userNotes ? ` — ${userNotes}` : ''),
       };
       const key = `bin_full|${row.location}|${row.notes}`;
@@ -1203,20 +1381,65 @@ function metresBetween(a, b) {
 // Bag drop spots: the mapped trash bins in street_points (Oct 2026 survey).
 // Point 2 duplicates point 5, and cardboard bins take no bags. A City bin is
 // named by its nearest surveyed place; a business bin by its business.
+// The finished list is kept on the phone for 12 hours (4 Dec 2026): each
+// Field page load used to download street_points and then street_survey in
+// 23 requests, and an iOS page reload repeats that (5 reloads on 4 Dec).
+// A changed bin (moved, added) shows on the phone within 12 hours. With no
+// signal an older copy is used rather than none.
+const DROP_BINS_KEY = 'hsc2_drop_bins';
+const DROP_BINS_TTL = 12 * 3600_000;
 let dropBinsCache = null;
 function dropBins() {
   dropBinsCache ||= (async () => {
-    const { data, error } = await select('street_points');
-    if (error) { dropBinsCache = null; return []; }
-    const rows = (data || []).filter(p => (p.kind === 'City litter bin' || p.kind === 'Business bin')
-      && p.lat != null && p.lng != null && p.id !== 2 && p.bin_type !== 'Cardboard');
-    return Promise.all(rows.map(async p => {
-      if (p.kind === 'Business bin') return { id: p.id, lat: p.lat, lng: p.lng, label: `${p.business || 'Business'} bin` };
-      const near = await nearestAddress(p.lat, p.lng);
-      return { id: p.id, lat: p.lat, lng: p.lng, label: near ? `Bin near ${near.name || near.label}` : `Bin #${p.id}` };
-    }));
+    let kept = null;
+    try { kept = JSON.parse(localStorage.getItem(DROP_BINS_KEY)); } catch {}
+    if (kept?.bins?.length && Date.now() - kept.at < DROP_BINS_TTL) return kept.bins;
+    const bins = await fetchDropBins();
+    if (bins) { try { localStorage.setItem(DROP_BINS_KEY, JSON.stringify({ at: Date.now(), bins })); } catch {} return bins; }
+    dropBinsCache = null; // try the server again next time
+    return kept?.bins || [];
   })();
   return dropBinsCache;
+}
+
+async function fetchDropBins() {
+  const { data, error } = await select('street_points');
+  if (error) return null;
+  const rows = (data || []).filter(p => (p.kind === 'City litter bin' || p.kind === 'Business bin')
+    && p.lat != null && p.lng != null && p.id !== 2 && p.bin_type !== 'Cardboard');
+  const bins = await Promise.all(rows.map(async p => {
+    if (p.kind === 'Business bin') return { id: p.id, kind: p.kind, lat: p.lat, lng: p.lng, label: `${p.business || 'Business'} bin` };
+    const near = await nearestAddress(p.lat, p.lng);
+    return { id: p.id, kind: p.kind, lat: p.lat, lng: p.lng, label: near ? `Bin near ${near.name || near.label}` : `Bin #${p.id}` };
+  }));
+  // Corner tags (4 Dec 2026): an intersection can have a bin on each corner
+  // (Barton and Birch has 4), and two of them can share a nearest address.
+  // Each City bin with other City bins within 50 m gets N/S and E/W from
+  // where it sits against the middle of that group, e.g. "(NE)". An axis
+  // with under 4 m between bin and middle gets no letter.
+  const city = bins.filter(b => b.kind === 'City litter bin');
+  for (const b of city) {
+    const group = city.filter(o => metresBetween(b, o) <= 50);
+    if (group.length < 2) continue;
+    const mid = { lat: group.reduce((s, o) => s + o.lat, 0) / group.length,
+                  lng: group.reduce((s, o) => s + o.lng, 0) / group.length };
+    const { x, y } = streetGridOffset(mid, b);
+    const tag = (y > 4 ? 'N' : y < -4 ? 'S' : '') + (x > 4 ? 'E' : x < -4 ? 'W' : '');
+    if (tag) b.label += ` (${tag})`;
+  }
+  return bins;
+}
+
+// Metres east (x) and north (y) of `to` from `from`, along the street grid,
+// not true north. The lower-city grid (Barton St E) is turned about 21° from
+// true north: measured from the surveyed bins 37 and 39 on the south side of
+// Barton at Birch (4 Dec 2026). So "N" means the north side of Barton.
+const GRID_TURN = 21 * Math.PI / 180;
+function streetGridOffset(from, to) {
+  const dy = (to.lat - from.lat) * 111195;
+  const dx = (to.lng - from.lng) * 111195 * Math.cos(from.lat * Math.PI / 180);
+  return { x: dx * Math.cos(GRID_TURN) - dy * Math.sin(GRID_TURN),
+           y: dx * Math.sin(GRID_TURN) + dy * Math.cos(GRID_TURN) };
 }
 
 async function openRemovalModal(root) {

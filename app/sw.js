@@ -41,3 +41,34 @@ self.addEventListener('fetch', e => {
     }
   })());
 });
+
+// ── Side check push (Haven, 4 Dec 2026) ─────────────────────────────────────
+// hsc-push sends "Still on the north side of Barton?" 90 min into a Barton
+// shift, then every 10 min. iOS needs a notification shown for every push.
+// Tapping it opens the app, which asks North / South (app.js askSide).
+
+self.addEventListener('push', e => {
+  let data = {};
+  try { data = e.data ? e.data.json() : {}; } catch {}
+  e.waitUntil(self.registration.showNotification(data.title || 'Side check', {
+    body: data.body || 'Which side of Barton are you on? Tap to answer.',
+    tag: 'side-check',       // a new check replaces the last one on the lock screen
+    renotify: true,
+    icon: 'icon-192.png',
+    data: { side: data.side || 'N' },
+  }));
+});
+
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  e.waitUntil((async () => {
+    const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const open = all.find(c => c.url.startsWith(self.registration.scope));
+    if (open) {
+      await open.focus();
+      open.postMessage({ type: 'side-check' });
+    } else {
+      await self.clients.openWindow(new URL('./?sidecheck=1', self.registration.scope).href);
+    }
+  })());
+});

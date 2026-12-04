@@ -1,4 +1,4 @@
-// Supabase Auth — email + password, 60-minute inactivity timeout
+// Supabase Auth — email + password, 60-minute inactivity timeout (none during an open shift)
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
 const SESSION_KEY   = 'hsc2_session';
@@ -40,7 +40,23 @@ try {
   sessionStorage.removeItem(ACTIVITY_KEY);
 } catch {}
 
+// An open punch-clock shift keeps the login (4 Dec 2026). A worker on shift
+// can go an hour without a tap, and a sign-out then stops the outbox uploads.
+// Same key as PUNCH_KEY in shift-client.js; not imported, because
+// shift-client.js → db.js → auth.js would be an import cycle.
+// While the shift is open the activity time is kept current, so the 60 minutes
+// count from the end of the shift, not from the last tap before it.
+// A punch older than 18 hours (left open by mistake) does not count.
+function shiftOpen() {
+  try {
+    const p = JSON.parse(localStorage.getItem('hsc2_punch'));
+    const age = Date.now() - new Date(p?.start).getTime();
+    return age >= 0 && age < 18 * 3600_000;
+  } catch { return false; }
+}
+
 function isTimedOut() {
+  if (shiftOpen()) { touchActivity(); return false; }
   const last = parseInt(localStorage.getItem(ACTIVITY_KEY) || '0', 10);
   return last > 0 && Date.now() - last > TIMEOUT_MS;
 }
@@ -144,6 +160,11 @@ export function getRole() {
   // field (public.app_role()), so the menus and the data always agree.
   // No role means no access (4 Dec 2026), the same as public.app_role().
   return user?.app_metadata?.role || 'none';
+}
+
+// God mode (4 Dec 2026): Haven only. Same flag as public.is_god().
+export function isGod() {
+  return getAuthUser()?.app_metadata?.god === true;
 }
 
 // BIA logins read the bia_ views, never the raw tables (views made 3 Dec 2026:

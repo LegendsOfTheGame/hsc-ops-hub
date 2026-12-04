@@ -1,5 +1,5 @@
 import { select } from '../db.js';
-import { esc } from '../utils.js';
+import { esc, withMap } from '../utils.js';
 import { getRole } from '../auth.js';
 
 // Property owners: the BVBIA AGM owner list (Supabase table property_owners).
@@ -73,7 +73,7 @@ export async function renderOwners(root) {
             const recsHtml = m.length
               ? m.map(e => `${esc(e.address_key)} <span class="badge badge-muted">${esc(e.category)}</span>${e.business_name ? ` ${esc(e.business_name)}` : ''}`).join('<br>')
               : `<span class="sv-muted">none</span>`;
-            return `<tr><td>${esc(o.address_as_printed)}</td><td>${esc(o.owner)}</td><td>${recsHtml}</td><td>${esc(o.note || '')}</td></tr>`;
+            return `<tr><td>${withMap(o.address_as_printed)}</td><td>${esc(o.owner)}</td><td>${recsHtml}</td><td>${esc(o.note || '')}</td></tr>`;
           }).join('')}</tbody>
         </table>
         <div class="sv-muted" style="margin-top:8px">${shown.length} of ${rows.length} rows</div>`;
@@ -88,6 +88,6 @@ export async function renderOwners(root) {
     ? `<div class="sv-muted">None.</div>`
     : `<table class="data-table">
         <thead><tr><th>Address</th><th>Type</th><th>Name on the sign</th></tr></thead>
-        <tbody>${missing.map(e => `<tr><td>${esc(e.address_key)}</td><td>${esc(e.category)}</td><td>${esc(e.business_name || '')}</td></tr>`).join('')}</tbody>
+        <tbody>${missing.map(e => `<tr><td>${withMap(e.address_key)}</td><td>${esc(e.category)}</td><td>${esc(e.business_name || '')}</td></tr>`).join('')}</tbody>
       </table>`;
 }

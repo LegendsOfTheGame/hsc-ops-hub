@@ -1,5 +1,5 @@
 import { select, insert, update, remove } from '../db.js';
-import { showToast, fmtDateTime } from '../utils.js';
+import { showToast, fmtDateTime, contactLinks } from '../utils.js';
 import { loadOwners, ownersFor } from './owners.js';
 
 // Street survey: type the number (+ unit letter), pick the street and the type,
@@ -349,6 +349,7 @@ function renderRecent(root) {
         <span class="badge ${paysLevy(r) ? 'badge-accent' : 'badge-muted'}">${esc(r.category)}</span>
         ${r.outside_bia ? `<span class="badge badge-info">Outside BIA</span>` : ''}
         ${sub ? `<div class="sv-meta">${sub}</div>` : ''}
+        ${contactLinks(r.contact_phone, r.contact_email)}
         ${own ? `<div class="sv-meta">🔑 ${own}</div>` : ''}
         ${r.notes ? `<div class="sv-meta sv-muted">${esc(r.notes)}</div>` : ''}
         <div class="sv-muted sv-meta">${fmtDateTime(r.logged_at)} · ${gps}${r.pending ? ' · waiting to sync' : ''}</div>
@@ -356,7 +357,10 @@ function renderRecent(root) {
       <button class="btn btn-sm btn-secondary" data-del="${esc(r.address_key)}" aria-label="Delete ${esc(r.address_key)}">✕</button>
     </div>`;
   }).join('');
-  wrap.querySelectorAll('.sv-row-main').forEach(el => el.addEventListener('click', () => loadIntoForm(root, el.dataset.key)));
+  // A tap on Call / Text / Email opens that app, not the edit form
+  wrap.querySelectorAll('.sv-row-main').forEach(el => el.addEventListener('click', e => {
+    if (!e.target.closest('a')) loadIntoForm(root, el.dataset.key);
+  }));
   wrap.querySelectorAll('button[data-del]').forEach(b => b.addEventListener('click', () => deleteEntry(root, b.dataset.del)));
 }
 

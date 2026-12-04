@@ -1,5 +1,5 @@
 import { select, insert, update, remove } from '../db.js';
-import { showToast, openModal, closeModal, initChips, chipValue, setChip, localDateStr, fmtDate, fmtDateTime, diffBadge, statusBadge, navigate, esc, safeUrl } from '../utils.js';
+import { showToast, openModal, closeModal, initChips, chipValue, setChip, localDateStr, fmtDate, fmtDateTime, diffBadge, statusBadge, navigate, esc, safeUrl, withMap } from '../utils.js';
 import { isDemo } from '../demo.js';
 import { ALECTRA_OWNER, ASSET_RE, describeSpot, alectraMailto, gpsSources, parseGPS, nearestAddress } from '../alectra.js';
 
@@ -16,7 +16,7 @@ let removalsBySpot = new Map(); // graffiti_log id → its removals, newest firs
 const thumb = (url, label) => `<a href="${safeUrl(url)}" target="_blank" rel="noopener" style="display:inline-block;text-align:center;font-size:10px;color:var(--text-muted)">
   <img src="${safeUrl(url)}" style="width:48px;height:48px;object-fit:cover;border-radius:4px;border:1px solid var(--border);display:block">${label}</a>`;
 
-export async function renderGraffiti(root) {
+export async function renderGraffiti(root, openId = null) {
   root.innerHTML = `
     <div class="page-title">Graffiti Log</div>
     <div class="page-subtitle">Track and manage all graffiti incidents</div>
@@ -44,6 +44,14 @@ export async function renderGraffiti(root) {
   root.querySelector('#gl-status-filter').addEventListener('change', filterChange);
 
   await Promise.all([loadEntries(root), loadAlectra(root)]);
+
+  // Record link #/graffiti/52 (4 Dec 2026): open that entry's edit dialog.
+  // The page may have been left while the list loaded: then do nothing.
+  if (openId != null && root.isConnected && root.querySelector('#gl-table-wrap')) {
+    const entry = allEntries.find(e => e.id === openId);
+    if (entry) openEntryModal(entry, root);
+    else showToast(`Graffiti entry #${openId} is not in the log`, 'error');
+  }
 }
 
 // ── Alectra to report ────────────────────────────────────────────────────────
@@ -178,8 +186,8 @@ function renderTable(root) {
       ${filtered.map(r => `<tr>
         <td style="white-space:nowrap">${fmtDate(r.timestamp)}</td>
         <td>${r._near
-          ? `${esc(r._near)}<div style="font-size:11px;color:var(--text-muted)">${esc(r.location)}</div>`
-          : esc(r.location || '—')}</td>
+          ? `${esc(r._near)}<div style="font-size:11px;color:var(--text-muted)">${withMap(r.location)}</div>`
+          : r.location ? withMap(r.location) : '—'}</td>
         <td style="white-space:nowrap">${(() => {
           const after = removalsBySpot.get(r.id)?.find(x => x.after_photo)?.after_photo;
           const parts = [r.image_link ? thumb(r.image_link, 'Before') : '', after ? thumb(after, 'After') : ''].filter(Boolean);
@@ -240,7 +248,7 @@ function openEntryModal(entry, root) {
   const isNew = !entry;
   const html = `
     <div class="modal-header">
-      <h2>${isNew ? 'Add Graffiti Entry' : 'Edit Entry'}</h2>
+      <h2>${isNew ? 'Add Graffiti Entry' : `Edit Entry <span style="font-size:12px;color:var(--text-muted);font-weight:400">#${esc(entry.id)}</span>`}</h2>
       <button class="modal-close">✕</button>
     </div>
     <div class="modal-body">
@@ -320,12 +328,21 @@ function openEntryModal(entry, root) {
         <button class="btn btn-primary" id="e-save">Save</button>
         ${!isNew ? `<button class="btn btn-danger" id="e-delete">Delete</button>` : ''}
         <button class="btn btn-secondary" id="e-cancel">Cancel</button>
+        ${!isNew ? `<button class="btn btn-secondary" id="e-link" title="Copy a link that opens this entry">🔗 Copy link</button>` : ''}
       </div>
     </div>
   `;
 
   openModal(html, box => {
     box.querySelector('#e-cancel').addEventListener('click', closeModal);
+
+    // A link to this entry (#/graffiti/<id>) to text to a crew member. Only
+    // the id goes in it. The clipboard needs https; else the link is shown.
+    box.querySelector('#e-link')?.addEventListener('click', async () => {
+      const url = `${location.origin}${location.pathname}#/graffiti/${entry.id}`;
+      try { await navigator.clipboard.writeText(url); showToast('Link copied'); }
+      catch { showToast(url, 'info', 8000); }
+    });
     box.querySelector('#e-owner').addEventListener('change', e => {
       box.querySelector('#e-alectra').style.display = e.target.value === 'Utility (Alectra)' ? '' : 'none';
     });

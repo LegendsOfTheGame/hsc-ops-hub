@@ -469,6 +469,22 @@ html, body {
 .btn-sm        { padding: 4px 10px; font-size: 12px; }
 .btn-group     { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 
+/* Tap to call / text / email / map (utils.js contactLinks, withMap).
+   Buttons are at least 36px tall so a gloved thumb can hit them. */
+.tap-links     { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.tap-btn       { min-height: 36px; display: inline-flex; align-items: center; text-decoration: none; white-space: nowrap; }
+.tap-link      { text-decoration: none; padding: 2px 4px; white-space: nowrap; }
+
+/* Clients page (pages/clients.js): one card per client, one column on a phone */
+.cl-grid  { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 12px; }
+.cl-card  { display: block; width: 100%; margin: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.cl-card:hover { border-color: var(--border-light); }
+.cl-off   { opacity: 0.6; }
+.cl-head  { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 15px; }
+.cl-meta  { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; font-size: 12px; color: var(--text-muted); }
+.cl-notes { display: block; white-space: pre-line; overflow-wrap: anywhere; }
+.cl-checks .check-item input { width: auto; }
+
 /* ── Field Log action cards ── */
 .field-actions {
   display: grid;
@@ -497,6 +513,9 @@ html, body {
 
 /* ── Current bag: timer + item tally ── */
 .current-bag-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.side-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: -4px 0 12px; font-size: 13px; }
+.side-row span { font-weight: 600; margin-right: auto; }
+.current-bag-btns { display: flex; gap: 6px; flex-shrink: 0; }
 .current-bag-timer { font-size: 15px; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
 .tally-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 @media (max-width: 500px) {

@@ -6,6 +6,54 @@
       "runtimeExecutable": "npx",
       "runtimeArgs": ["serve", "app", "-p", "3000", "--no-clipboard"],
       "port": 3000
+    },
+    {
+      "name": "hsc-ops-hub-2222",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["serve", "app", "-p", "2222", "--no-clipboard"],
+      "port": 2222
+    },
+    {
+      "name": "hsc-website-v2",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8642", "--directory", "hsc-website-v2"],
+      "port": 8642
+    },
+    {
+      "name": "hsc-live-web-check",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8643", "--directory", "G:/Hammer Street/web"],
+      "port": 8643
+    },
+    {
+      "name": "survey-map",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8655", "--directory", "C:/Users/haven/AppData/Local/Temp/claude/E--HammerStreet/4b7bd143-be69-428d-b129-e70c581809a1/scratchpad/surveymap"],
+      "port": 8655
+    },
+    {
+      "name": "osbia-report",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["C:/Users/haven/AppData/Local/Temp/claude/8ab4c54d15dc76af/d2b4d203-f170-4175-ac0f-d56f5a260715/scratchpad/serve_osbia.py", "C:/Users/haven/AppData/Local/Temp/claude/8ab4c54d15dc76af/d2b4d203-f170-4175-ac0f-d56f5a260715/scratchpad/osbia"],
+      "port": 8671
+    },
+    {
+      "name": "bin-map",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8677", "--bind", "127.0.0.1", "--directory", "C:/Users/haven/AppData/Local/Temp/claude/s/666590245897/scratchpad/binmap"],
+      "port": 8677
+    },
+    {
+      "name": "pandora-lunar",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8791", "--directory", "E:/PandoraLunar"],
+      "port": 8791
+    },
+    {
+      "name": "alert-story-mock",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8660", "--bind", "127.0.0.1", "--directory", "C:/Users/haven/AppData/Local/Temp/claude/6a7ad72703486411/9bfaa83d-d7f1-4390-9a34-cfedc161d2ec/scratchpad/alert-mock"],
+      "port": 8660
     }
   ]
 }

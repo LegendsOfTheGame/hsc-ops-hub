@@ -1,5 +1,5 @@
 import { select, insert, update, remove } from '../db.js';
-import { showToast, openModal, closeModal, localDateStr, fmtDate, fmtDateTime, esc } from '../utils.js';
+import { showToast, openModal, closeModal, localDateStr, fmtDate, fmtDateTime, esc, withMap, contactLinks } from '../utils.js';
 
 const STATUSES   = ['Lead','Active Client','On Hold','Closed','Lost'];
 const PRIORITIES = ['Low','Medium','High','Urgent'];
@@ -56,10 +56,10 @@ function renderTable(root) {
     <tbody>
       ${filtered.map(s => `<tr>
         <td><strong>${esc(s.name || '—')}</strong></td>
-        <td style="font-size:12px">${esc(s.address || '—')}</td>
+        <td style="font-size:12px">${s.address ? withMap(s.address) : '—'}</td>
         <td>${statusBadge(s.status)}</td>
         <td>${priorityBadge(s.priority)}</td>
-        <td style="font-size:12px">${esc(s.contact_name || '—')}</td>
+        <td style="font-size:12px">${esc(s.contact_name || '—')}${contactLinks(s.contact_phone, s.contact_email)}</td>
         <td style="font-size:12px;color:var(--text-muted)">${esc(s.next_action || '—')}</td>
         <td><button class="btn btn-sm btn-secondary" data-id="${esc(s.id)}">Open</button></td>
       </tr>`).join('')}
@@ -102,6 +102,13 @@ export function testimonialMailto(email, firstName, place) {
   return `mailto:${email.replace(/[\s?&#]/g, '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
+// Saved contact details as tap targets at the top of the edit dialog, so a
+// call, text, email or map is one tap from the phone (4 Dec 2026)
+function quickContact(site) {
+  const links = contactLinks(site.contact_phone, site.contact_email, site.address);
+  return links ? `<div style="margin-bottom:12px">${links}</div>` : '';
+}
+
 function openSiteModal(site, root) {
   const isNew = !site;
   const html = `
@@ -110,6 +117,7 @@ function openSiteModal(site, root) {
       <button class="modal-close">✕</button>
     </div>
     <div class="modal-body">
+      ${!isNew ? quickContact(site) : ''}
       <div class="form-row">
         <div class="form-group">
           <label>Business Name</label>

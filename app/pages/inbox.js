@@ -1,5 +1,5 @@
 import { select, insert, update } from '../db.js';
-import { showToast, fmtDate, fmtDateTime, navigate, esc, safeUrl, reportLocalDate, localDateStr } from '../utils.js';
+import { showToast, fmtDate, fmtDateTime, navigate, esc, safeUrl, reportLocalDate, localDateStr, withMap, contactLinks } from '../utils.js';
 
 let allReports = [];
 let spotByReport = new Map(); // incoming_reports id → { spot, cleaned } from graffiti_log.report_id
@@ -21,6 +21,7 @@ function reporterHtml(r) {
   return `<div style="margin-top:6px;color:var(--text-muted)">
       <div>Reporter ${esc(r.reporter_code)}</div>
       ${who ? `<div style="overflow-wrap:anywhere">${esc(who)}</div>` : ''}
+      ${c ? contactLinks(c.phone, c.email) : ''}
       ${thank}
     </div>`;
 }
@@ -112,7 +113,7 @@ function renderTable(root) {
       ${filtered.map(r => `<tr>
         <td style="white-space:nowrap">${fmtDateTime(r.sync_timestamp || r.date)}</td>
         <td><span class="badge ${r.source === 'appsheet' ? 'badge-accent' : 'badge-info'}">${esc(r.source || '—')}</span></td>
-        <td style="font-size:12px">${esc(r.location || '—')}</td>
+        <td style="font-size:12px">${r.location ? withMap(r.location) : '—'}</td>
         <td style="font-size:12px;max-width:200px">${esc(r.description || '—')}${reporterHtml(r)}</td>
         <td>${r.image_url
           ? `<a href="${safeUrl(r.image_url)}" target="_blank" rel="noopener" title="View photo">

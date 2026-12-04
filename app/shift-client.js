@@ -51,3 +51,74 @@ export function lastClientId() {
 export function rememberClient(id) {
   localStorage.setItem(LAST_KEY, id == null ? 'none' : String(id));
 }
+
+// ── Start position (Haven, 4 Dec 2026) ──────────────────────────────────────
+// Crew and every other login pick where they start on Barton at Start Shift.
+// Haven (God mode, app_metadata.god) always starts at home and is not asked;
+// home stays in the admin-only routes table, never in app/.
+// Each start gives the side of Barton and the walking direction. These are
+// public corners (alectra.js CORNERS), so they may live in app/.
+// Kept on the open punch only, until a shifts column is added (two yeses).
+export const START_POINTS = [
+  { id: 'sherman',        label: 'Sherman',                        corner: 'Sherman Ave N',    side: 'N', heading: 'W' },
+  { id: '541',            label: '541 (start of the spur)',        corner: 'Westinghouse Ave', side: 'N', heading: 'W' },
+  { id: 'sanford-west',   label: 'Sanford (towards Ferguson)',     corner: 'Sanford Ave N',    side: 'N', heading: 'W' },
+  { id: 'victoria-west',  label: 'Victoria (towards Ferguson)',    corner: 'Victoria Ave N',   side: 'N', heading: 'W' },
+  { id: 'ferguson-east',  label: 'Ferguson (towards Sherman)',     corner: 'Ferguson Ave N',   side: 'S', heading: 'E' },
+  { id: 'sanford-east',   label: 'Sanford (towards Sherman)',      corner: 'Sanford Ave N',    side: 'S', heading: 'E' },
+];
+const LAST_START_KEY = 'hsc2_last_start';
+
+export function lastStartId() {
+  return localStorage.getItem(LAST_START_KEY);
+}
+export function rememberStart(id) {
+  localStorage.setItem(LAST_START_KEY, id);
+}
+export function startPoint(id) {
+  return START_POINTS.find(p => p.id === id) || null;
+}
+
+// ── Breaks (Haven, 4 Dec 2026) ──────────────────────────────────────────────
+// A break keeps counting in the shift hours, but the bag timer stops.
+// Breaks are kept on the open punch as [{ start, end }] (ISO; end null while
+// on break), so an iOS page reload does not lose a break in progress.
+
+function savePunch(p) {
+  localStorage.setItem(PUNCH_KEY, JSON.stringify(p));
+}
+
+export function onBreak() {
+  const b = getPunch()?.breaks;
+  return !!(b?.length && !b[b.length - 1].end);
+}
+
+// Starts or ends a break. Returns true if now on break, false if not, null if no shift is open.
+export function toggleBreak() {
+  const p = getPunch();
+  if (!p) return null;
+  p.breaks = p.breaks || [];
+  const last = p.breaks[p.breaks.length - 1];
+  const now = new Date().toISOString();
+  if (last && !last.end) { last.end = now; savePunch(p); return false; }
+  p.breaks.push({ start: now, end: null });
+  savePunch(p);
+  return true;
+}
+
+// Break milliseconds between fromIso and toMs (an open break counts up to toMs)
+export function breakMsSince(fromIso, toMs = Date.now()) {
+  const from = new Date(fromIso).getTime();
+  let ms = 0;
+  for (const b of getPunch()?.breaks || []) {
+    const s = Math.max(from, new Date(b.start).getTime());
+    const e = Math.min(toMs, b.end ? new Date(b.end).getTime() : toMs);
+    if (e > s) ms += e - s;
+  }
+  return ms;
+}
+
+// Bag time: from fromIso to now, minus breaks
+export function workMsSince(fromIso, toMs = Date.now()) {
+  return Math.max(0, toMs - new Date(fromIso).getTime() - breakMsSince(fromIso, toMs));
+}

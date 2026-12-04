@@ -11,6 +11,48 @@ export const safeUrl = s => {
   return /^(https?:\/\/|data:image\/)/i.test(v) ? esc(v) : '';
 };
 
+// ── Tap to call, text, email or map (4 Dec 2026) ─────────────────────────────
+// Each returns an escaped href ready for innerHTML, or '' when the value is not
+// usable. Only digits and a leading + reach a tel:/sms: link, and an email
+// must look like one, so stored text cannot become a different kind of link.
+const phoneDigits = s => {
+  const v = String(s ?? '').trim();
+  const d = v.replace(/[^\d]/g, '');
+  return d.length >= 7 && d.length <= 15 ? (v.startsWith('+') ? '+' : '') + d : '';
+};
+export const telHref  = s => { const d = phoneDigits(s); return d ? `tel:${d}` : ''; };
+export const smsHref  = s => { const d = phoneDigits(s); return d ? `sms:${d}` : ''; };
+export const mailHref = s => {
+  const v = String(s ?? '').trim();
+  return /^[^\s@<>"'(),;:\\]+@[^\s@<>"'(),;:\\]+\.[a-z]{2,}$/i.test(v) ? esc(`mailto:${v}`) : '';
+};
+// Apple Maps on an iPhone; other browsers get the Apple Maps web page. HSC
+// works in Hamilton only, so a street address without a city gets ", Hamilton,
+// ON" (else "12 Barton St E" could match another city). GPS pairs go as is.
+export const mapHref = s => {
+  const v = String(s ?? '').trim();
+  if (!v || v === '—') return '';
+  const gps = /^-?\d{1,2}\.\d+\s*,\s*-?\d{1,3}\.\d+/.test(v);
+  const q = gps || /hamilton/i.test(v) ? v : `${v}, Hamilton, ON`;
+  return esc(`https://maps.apple.com/?q=${encodeURIComponent(q)}`);
+};
+
+// Escaped text with a small map link after it (the text itself stays plain, so
+// a row tap or text selection still works as before)
+export const withMap = (text, address = text) => {
+  const href = mapHref(address);
+  return `${esc(text)}${href ? ` <a class="tap-link" href="${href}" target="_blank" rel="noopener" title="Open in Maps" aria-label="Open in Maps">📍</a>` : ''}`;
+};
+
+// Call / Text / Email (and Map, when an address is given) buttons for one
+// contact. '' when there is nothing usable.
+export function contactLinks(phone, email, address = null) {
+  const tel = telHref(phone), sms = smsHref(phone), mail = mailHref(email), map = address ? mapHref(address) : '';
+  const a = (href, label, newTab) => `<a class="btn btn-secondary btn-sm tap-btn" href="${href}"${newTab ? ' target="_blank" rel="noopener"' : ''}>${label}</a>`;
+  const parts = [tel && a(tel, '📞 Call'), sms && a(sms, '💬 Text'), mail && a(mail, '✉️ Email'), map && a(map, '📍 Map', true)].filter(Boolean);
+  return parts.length ? `<div class="tap-links">${parts.join('')}</div>` : '';
+}
+
 // ── Toast ─────────────────────────────────────────────────────────────────────
 // One pair of timers: an older message's timer must not hide a newer message
 let toastTimer, toastHideTimer;
@@ -62,7 +104,9 @@ export function getGPS() {
     navigator.geolocation.getCurrentPosition(
       pos => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude, acc: Math.round(pos.coords.accuracy) }),
       err => reject(err.message),
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+      // maximumAge 5 s (was 30 s, 4 Dec 2026): at walking pace a 30-second-old
+      // fix can be 35 m behind, which is the width of Barton and a bin away
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
     );
   });
 }
