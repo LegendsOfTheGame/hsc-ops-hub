@@ -22,6 +22,8 @@ import { renderSurvey }    from './pages/survey.js';
 import { renderBranded }   from './pages/branded.js';
 import { renderOwners }    from './pages/owners.js';
 import { renderHotspots }  from './pages/hotspots.js';
+import { startOutbox }     from './outbox.js';
+import { PUNCH_KEY, getPunch, loadClients, lastClientId, rememberClient } from './shift-client.js';
 
 const PAGES = {
   home:      renderHome,
@@ -87,8 +89,6 @@ function applyRole(role) {
 
 // ── Punch clock ───────────────────────────────────────────────────────────────
 
-const PUNCH_KEY = 'hsc2_punch';
-
 // Round end time to nearest 15-min interval: >6 min past the mark → up, else → down
 function roundToQuarter(date) {
   const d = new Date(date);
@@ -110,6 +110,10 @@ function shiftCutoff(start) {
   cutoff.setMinutes(cutoff.getMinutes() + blocks * 15);
   return cutoff;
 }
+
+// clients.id of Barton Village BIA (row 1, created 4 Dec 2026; the demo's
+// "Sample BIA" is also id 1). Only its shifts walk the Barton route.
+const ROUTE_CLIENT_ID = 1;
 
 // End Shift asks where the route turned back on Barton (shifts.turnaround).
 // Preset: Ferguson when the full route is due (none in the last 6 days), else
@@ -192,8 +196,53 @@ async function weatherAgreement(date) {
   }
 }
 
-function getPunch() {
-  try { return JSON.parse(localStorage.getItem(PUNCH_KEY)); } catch { return null; }
+// Start Shift: which client is this shift for? (Ops Hub v3, design 4.1)
+// Preselects the last shift's client. Resolves to { id, name } (id null =
+// "No client", HSC's own work), or null if the dialog is closed (no shift starts).
+async function askClient() {
+  const clients = await loadClients();
+  const last = lastClientId();
+  const preset = clients.some(c => c.id === last) ? String(last)
+               : last === 'none' || !clients.length ? 'none'
+               : String(clients[0].id);
+  return new Promise(resolve => {
+    let done = false;
+    const finish = v => { if (done) return; done = true; resolve(v); };
+    const chip = (v, text) => `<button class="chip${v === preset ? ' selected' : ''}" data-value="${v}">${esc(text)}</button>`;
+    openModal(`
+      <div class="modal-header">
+        <h2>Start Shift</h2>
+        <button class="modal-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label>Client for this shift</label>
+          <div class="chip-group" id="client-pick">
+            ${clients.map(c => chip(String(c.id), c.name)).join('')}
+            ${chip('none', 'No client (HSC’s own work)')}
+          </div>
+          ${clients.length ? '' : '<div class="gps-hint">No client list on this phone yet. It loads the next time there is signal.</div>'}
+        </div>
+        <div class="btn-group">
+          <button class="btn btn-primary" id="client-save">Start Shift</button>
+          <button class="btn btn-secondary" id="client-cancel">Cancel</button>
+        </div>
+      </div>`, box => {
+      const group = box.querySelector('#client-pick');
+      initChips(group);
+      box.closest('.modal-backdrop').addEventListener('click', e => {
+        if (e.target.classList.contains('modal-backdrop') || e.target.closest('.modal-close')) finish(null);
+      });
+      box.querySelector('#client-cancel').addEventListener('click', () => { closeModal(); finish(null); });
+      box.querySelector('#client-save').addEventListener('click', () => {
+        const v = chipValue(group);
+        if (!v) { showToast('Pick a client, or No client', 'error'); return; }
+        closeModal();
+        const c = clients.find(x => String(x.id) === v);
+        finish(c ? { id: c.id, name: c.name } : { id: null, name: 'No client' });
+      });
+    });
+  });
 }
 
 let redrawPunch = null; // set once: boot() runs again after each sign-in on the same page
@@ -220,6 +269,7 @@ function initPunchClock() {
       start_time: punch.start,
       end_time:   endTime.toISOString(),
       turnaround,
+      ...(punch.client_id != null ? { client_id: punch.client_id } : {}), // shifts started before the client pick (4 Dec 2026) have none
       ...(punch.agreement ? { agreement: punch.agreement } : {}), // only sent when there is one
       notes:    auto ? 'Clocked via punch clock · ended automatically at cutoff' : 'Clocked via punch clock',
     });
@@ -272,17 +322,30 @@ function initPunchClock() {
     if (!punch) {
       const check = await weatherAgreement(localDateStr());
       if (!check.ok) { showToast('Shift not started: the weather agreement was not accepted'); return; }
+      const client = await askClient();
+      if (!client) return; // dialog closed: no shift starts
+      rememberClient(client.id);
       const now = new Date();
       localStorage.setItem(PUNCH_KEY, JSON.stringify({
         start: now.toISOString(),
         date: localDateStr(now),
         agreement: check.agreement,
+        client_id: client.id,
+        client_name: client.name,
       }));
+      showToast(`Shift started: ${client.name}`);
     } else {
-      const turnaround = await askTurnaround(punch.date);
-      if (turnaround === null) return; // dialog closed: the shift stays open
+      // The turnaround is a Barton route question: ask it only on a Barton
+      // Village shift, or an open shift with no client saved (started before 4 Dec 2026)
+      const onRoute = punch.client_id === undefined || punch.client_id === ROUTE_CLIENT_ID;
+      const turnaround = onRoute ? await askTurnaround(punch.date) : null;
+      if (onRoute && turnaround === null) return; // dialog closed: the shift stays open
       const cutoff  = shiftCutoff(punch.start);
-      const rounded = roundToQuarter(new Date());
+      // A short shift can round down to before its own start (10:19 → 10:15 gave
+      // -0.07 h on 4 Dec 2026). Never end before the start: use the real time then.
+      const now     = new Date();
+      const quarter = roundToQuarter(now);
+      const rounded = quarter > new Date(punch.start) ? quarter : now;
       const auto    = rounded >= cutoff;
       await endShift(punch, auto ? cutoff : rounded, auto, turnaround);
       return;
@@ -468,6 +531,7 @@ function boot() {
 
   applyRole(role);
   initPunchClock();
+  startOutbox(); // field saves waiting on this phone: counter + automatic upload
 
   // A login without a role (or with an unknown one) gets no pages: the database
   // gives it no rows either. Haven sets the role in Supabase app_metadata.

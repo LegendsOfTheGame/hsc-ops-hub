@@ -24,6 +24,18 @@
   --safe-bot:     env(safe-area-inset-bottom, 0px);
 }
 
+/* Demo mode (demo.js): orange in place of blue, so it never looks like a real login */
+html.demo-mode {
+  --bg-primary:   #431407;
+  --bg-secondary: #5c1d0a;
+  --bg-card:      #7c2d12;
+  --bg-input:     #2e0e05;
+  --border:       #9a3412;
+  --border-light: #c2410c;
+  --text-secondary:#f3c6a5;
+  --text-muted:   #d89a73;
+}
+
 html, body {
   height: 100%;
   background: var(--bg-primary);
@@ -272,6 +284,24 @@ html, body {
   pointer-events: none;
 }
 .toast[hidden] { display: none; }
+
+/* Offline mode: field saves waiting on this phone (outbox.js) */
+.outbox-pill {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 8px);
+  right: 12px;
+  z-index: 1200;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--warning);
+  background: rgba(243,156,18,0.18);
+  color: var(--warning);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.outbox-pill[hidden] { display: none; }
 .toast.show { opacity: 1; }
 .toast.toast-error { background: var(--danger); }
 
@@ -1059,8 +1089,8 @@ body.printing { overflow: hidden; }
 .sv-half input, .sv-check input { width: 22px; height: 22px; padding: 0; flex: none; accent-color: var(--accent); }
 
 /* Guest demo bar (demo.js) */
-#demo-bar { position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 900; display: flex; gap: 10px; align-items: center; padding: 4px 10px; background: #b45309; color: #fff; font-size: 12px; border-radius: 0 0 8px 8px; white-space: nowrap; }
-@media (max-width: 768px) { #demo-bar { top: auto; bottom: calc(64px + env(safe-area-inset-bottom)); border-radius: 8px; } }
+/* Demo bar sits in the sidebar footer (demo.js), never over the page */
+#demo-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; margin-bottom: 8px; padding: 6px 8px; background: #b45309; color: #fff; font-size: 12px; border-radius: 6px; }
 
 /* ── Hotspot map (admin only) ── */
 .hs-stats { margin: 10px 0; }

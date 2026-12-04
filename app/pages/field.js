@@ -1,8 +1,9 @@
 import { select, insert, update } from '../db.js';
 import { showToast, openModal, closeModal, getGPS, coordsStr, initChips, chipValue, setChip, localDateStr, fmtDate, fmtDateTime, shrinkPhoto, readPhotoMeta, esc, safeUrl, reportLocalDate } from '../utils.js';
-import { uploadPhoto } from '../photos.js';
+import { enqueue, flushOutbox, outboxItems } from '../outbox.js';
 import { ALECTRA_OWNER, ASSET_RE, nearestAddress } from '../alectra.js';
 import { getRole } from '../auth.js';
+import { tagClient } from '../shift-client.js';
 
 const SURFACES   = ['Brick','Metal','Glass','Plastic','Concrete','Wood','Other'];
 const SEVERITIES = ['Minor','Moderate','Major'];
@@ -104,38 +105,8 @@ function saveCurrentBag(bag) {
   try { localStorage.setItem(BAG_KEY, JSON.stringify(bag)); } catch {}
 }
 
-// ── Pending saves ────────────────────────────────────────────────────────────
-// A bag row Supabase refused (no signal, revoked session…). The photo is
-// already uploaded (ImgBB or R2), so the row — URL included — is kept here until Retry
-// saves it. Only the Bag Drop flow uses this.
-const PENDING_KEY = 'hsc2_pending_saves';
-
-function getPendingSaves() {
-  try { return JSON.parse(localStorage.getItem(PENDING_KEY)) || []; } catch { return []; }
-}
-
-function setPendingSaves(list) {
-  try { localStorage.setItem(PENDING_KEY, JSON.stringify(list)); } catch {}
-}
-
-// cleared: the tally was reset when this bag was queued. Bags queued before
-// v2.26.3 have no flag; their tally is still on the card and Retry clears it.
-function addPendingSave(row) {
-  setPendingSaves([...getPendingSaves(), { id: `${Date.now()}`, row, cleared: true }]);
-}
-
-function removePendingSave(id) {
-  setPendingSaves(getPendingSaves().filter(p => p.id !== id));
-}
-
-// Insert a bag row. Returns null, 'fallback' (saved without the waste columns), or the error.
-async function saveBagRow(row) {
-  const { error } = await insert('field_logs', row);
-  if (!error) return null;
-  // Waste columns missing — keep the bag (details are in notes) and flag it
-  const { error: err2 } = await insert('field_logs', { ...row, bag_weight_kg: undefined, bag_minutes: undefined, item_counts: undefined, image_url: undefined, drop_point_id: undefined, drop_spot: undefined, notes: `${row.notes} · photo ${row.image_url}` });
-  return err2 || 'fallback';
-}
+// Saves waiting on this phone (bags, bins, graffiti, removals) live in the
+// outbox (../outbox.js) since v2.32.0. It replaced the bag-only "Not Saved" list.
 
 function startNewBag() {
   saveCurrentBag({ start: new Date().toISOString(), counts: {}, brands: {}, log: [] });
@@ -237,7 +208,6 @@ function foldMerged(bag) {
 
 let bagTicker = null;
 let refreshBagCard = () => {}; // redraws the Current Bag card; set while the Field page is open
-let refreshPending = () => {}; // redraws the Not Saved card; set while the Field page is open
 let todayLogged = {};         // item_counts of today's saved bags, summed by item key (loadFieldHistory)
 
 let propertiesCache = null;
@@ -356,7 +326,7 @@ export async function renderField(root) {
   root.querySelector('#btn-bag').addEventListener('click', () => openBagModal(root));
   root.querySelector('#btn-bin').addEventListener('click', () => openBinModal(root));
   mountCurrentBag(root);
-  mountPendingSaves(root);
+  mountOutboxCard(root);
   root.querySelector('#btn-graffiti').addEventListener('click', () => openGraffitiModal(root));
   root.querySelector('#btn-removal').addEventListener('click', () => openRemovalModal(root));
   root.querySelector('#btn-supply').addEventListener('click', () => openSupplyModal(root));
@@ -438,75 +408,80 @@ function mountCurrentBag(root) {
   refresh();
 }
 
-// ── Not Saved card (pending saves) ───────────────────────────────────────────
+// ── Waiting to upload card (the outbox) ──────────────────────────────────────
+// Every save is kept on the phone first. This card lists what has not reached
+// Supabase yet, so nothing waits out of sight. Uploads also start by themselves
+// (signal back, app reopened, every minute); the button is for "now".
 
 const escHtml = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
-function mountPendingSaves(root) {
+const OUTBOX_LABEL = {
+  bag: '🛍️ Bag drop', bin: '🚮 Full bin', graffiti: '🎨 Graffiti', removal: '🧽 Removal',
+};
+
+function mountOutboxCard(root) {
   const card = root.querySelector('#pending-saves');
+  const today = localDateStr();
 
   function refresh() {
-    if (!card.isConnected) { if (refreshPending === refresh) refreshPending = () => {}; return; }
-    const list = getPendingSaves();
+    if (!card.isConnected) { detach(); return; }
+    const list = outboxItems();
     card.hidden = !list.length;
+    drawTodayItems(root);
     if (!list.length) { card.innerHTML = ''; return; }
     card.innerHTML = `
-      <div class="card-title" style="color:var(--danger)">⚠️ Not Saved (${list.length})</div>
-      <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px">Kept on this phone only. Tap Retry when you have signal.</div>
-      ${list.map(p => `
+      <div class="card-title" style="color:var(--warning)">⏳ Waiting to upload (${list.length})</div>
+      <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px">Kept on this phone. They upload when there is signal — keep the app open for a moment once you have it.</div>
+      ${list.map(p => {
+        const r = p.data.row || {};
+        const what = r.notes || r.property || r.location || '';
+        return `
         <div style="display:flex;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--border)">
-          ${p.row.image_url ? `<a href="${safeUrl(p.row.image_url)}" target="_blank" rel="noopener" style="flex-shrink:0">📷</a>` : ''}
           <div style="flex:1;min-width:0">
-            <div>${typeLabel(p.row)} · ${fmtDateTime(p.row.logged_at)}</div>
-            <div style="font-size:12px;color:var(--text-muted)">${escHtml(p.row.notes)}</div>
+            <div>${OUTBOX_LABEL[p.kind] || p.kind} · ${fmtDateTime(p.createdAt)}${p.photos.length ? ` · 📷 ${p.urls.filter(Boolean).length}/${p.photos.length}` : ''}</div>
+            ${what ? `<div style="font-size:12px;color:var(--text-muted)">${escHtml(what)}</div>` : ''}
+            ${p.tries ? `<div style="font-size:11px;color:var(--text-muted)">Tried ${p.tries}× — ${escHtml(p.lastError)}</div>` : ''}
           </div>
-          <button class="btn btn-sm btn-primary pending-retry" data-id="${p.id}">Retry</button>
-        </div>`).join('')}`;
+        </div>`; }).join('')}
+      <button class="btn btn-sm btn-primary" id="outbox-now" style="margin-top:8px">Upload now</button>`;
   }
 
   card.addEventListener('click', async e => {
-    const btn = e.target.closest('.pending-retry');
+    const btn = e.target.closest('#outbox-now');
     if (!btn) return;
-    const pending = getPendingSaves().find(p => p.id === btn.dataset.id);
-    if (!pending) { refresh(); return; }
-    card.querySelectorAll('.pending-retry').forEach(b => { b.disabled = true; });
-    btn.textContent = 'Saving…';
-
-    // The first try may have reached Supabase before the reply was lost —
-    // a row with this photo means it is already saved; don't save it twice
-    const { data: existing } = pending.row.image_url
-      ? await select('field_logs', { filter: { image_url: pending.row.image_url }, limit: 1 })
-      : { data: null };
-    const result = existing?.length ? null : await saveBagRow(pending.row);
-
-    if (result && result !== 'fallback') {
-      showToast('Still not saved — check connection and try again', 'error');
-      refresh();
-      return;
-    }
-    removePendingSave(pending.id);
-    if (!pending.cleared) { startNewBag(); refreshBagCard(); }
+    btn.disabled = true; btn.textContent = 'Uploading…';
+    const { left } = await flushOutbox();
+    if (left) showToast(`${left} still waiting — no signal yet`, 'error');
     refresh();
-    showToast(result === 'fallback'
-      ? 'Bag saved, but weight/time columns are missing — run the schema.sql migration'
-      : '✓ Bag drop saved', result === 'fallback' ? 'error' : undefined);
-    loadFieldHistory(root, localDateStr());
   });
 
-  refreshPending = refresh;
+  // Something reached Supabase: say so, and show it in Today's Logs
+  const onSaved = e => {
+    if (!card.isConnected) { detach(); return; }
+    const { saved, notes } = e.detail;
+    if (notes.length) notes.forEach(n => showToast(n, 'error'));
+    else showToast(`✓ ${saved} uploaded`);
+    loadFieldHistory(root, today);
+  };
+  function detach() {
+    window.removeEventListener('outbox-change', refresh);
+    window.removeEventListener('outbox-saved', onSaved);
+  }
+  window.addEventListener('outbox-change', refresh);
+  window.addEventListener('outbox-saved', onSaved);
   refresh();
 }
 
 // ── Items today ──────────────────────────────────────────────────────────────
 // Live answer to "how many bottles so far?" (OSBIA blitz, Nov 2026): today's
-// saved bags + bags kept on this phone (Not Saved) + the current bag's taps.
+// saved bags + bags waiting to upload + the current bag's taps.
 // Counts only, no brand split (brand totals are admin only).
 function drawTodayItems(root) {
   const box = root.querySelector('#today-items');
   if (!box) return;
   const today = localDateStr();
   const bag = getCurrentBag();
-  const pending = getPendingSaves().filter(p => p.row.date === today && p.row.item_counts);
+  const pending = outboxItems().filter(p => p.kind === 'bag').map(p => p.data).filter(p => p.row.date === today && p.row.item_counts);
   const total = key => {
     const item = LITTER_ITEMS.find(i => i.key === key);
     return (todayLogged[key] || 0)
@@ -519,7 +494,7 @@ function drawTodayItems(root) {
   const note = root.querySelector('#today-items-note');
   if (note) note.textContent = [
     inBag ? `Includes ${inBag} in the current bag` : '',
-    pending.length ? `${pending.length} not-saved bag${pending.length === 1 ? '' : 's'}` : '',
+    pending.length ? `${pending.length} bag${pending.length === 1 ? '' : 's'} waiting to upload` : '',
   ].filter(Boolean).join(' · ');
 }
 
@@ -777,7 +752,6 @@ function openBagModal(root) {
     weightInput.addEventListener('input', showWeight);
 
     let photoBase64 = null;
-    let photoUrl    = null; // kept after upload so a failed save can retry without re-uploading
     const photoInput = box.querySelector('#bag-photo-input');
     const photoImg   = box.querySelector('#bag-photo-img');
     photoInput.addEventListener('change', async () => {
@@ -786,7 +760,6 @@ function openBagModal(root) {
       try {
         const dataUrl = await shrinkPhoto(file);
         photoBase64 = dataUrl.split(',')[1];
-        photoUrl = null;
         photoImg.src = dataUrl;
         photoImg.hidden = false;
         box.querySelector('#bag-photo-label').textContent = 'Retake';
@@ -841,18 +814,6 @@ Check the decimal point. Save this weight?`)) {
       const submitBtn = box.querySelector('#bag-submit');
       submitBtn.disabled = true;
 
-      if (!photoUrl) {
-        submitBtn.textContent = 'Uploading photo…';
-        photoUrl = await uploadPhoto(photoBase64);
-        submitBtn.textContent = 'Log Bag Drop';
-        if (!photoUrl) {
-          showToast('Photo upload failed — check signal and tap Log again', 'error');
-          releaseLog('bag_drop');
-          submitBtn.disabled = false;
-          return;
-        }
-      }
-
       const today = localDateStr();
       const userNotes = box.querySelector('#bag-notes').value.trim();
       const row = {
@@ -864,34 +825,26 @@ Check the decimal point. Save this weight?`)) {
         bag_weight_kg: weightKg,
         bag_minutes: minutes,
         item_counts: itemTotal ? counts : null,
-        image_url: photoUrl,
+        image_url: null, // filled in by the outbox after the photo uploads
         notes: summary.join(' · ') + (userNotes ? ` — ${userNotes}` : ''),
         drop_point_id: drop?.startsWith('pt:') ? +drop.slice(3) : null,
         drop_spot: drop === 'home' ? 'Home bin' : drop === 'other' ? dropText : null,
       };
-      const result = await saveBagRow(row);
-      if (result && result !== 'fallback') {
-        // Refused: keep the whole row (photo URL included) on this phone for Retry.
-        // The row holds this bag's tally, so the next bag starts clean.
-        addPendingSave(row);
-        startNewBag();
-        refreshBagCard();
+      // Offline mode: the bag (photo included) is kept on the phone first, then
+      // uploaded. It is safe the moment this returns, signal or not.
+      try {
+        await enqueue('bag', { row }, [photoBase64]);
+      } catch {
+        showToast('Could not keep the bag on this phone — try again', 'error');
         releaseLog('bag_drop');
-        showToast('Not saved — kept on this phone. Tap Retry on the Field page', 'error');
-        closeModal();
-        refreshPending();
+        submitBtn.disabled = false;
         return;
       }
-      if (result === 'fallback') {
-        showToast('Bag saved, but weight/time columns are missing — run the schema.sql migration', 'error');
-      } else {
-        showToast(`✓ Bag drop logged (${color}${weightRaw > 0 ? `, ${weightRaw} ${unit}` : ''})`);
-      }
-
-      startNewBag(); // the next bag starts now
+      startNewBag(); // the next bag starts now; the queued row holds this tally
       refreshBagCard(); // counters back to 0 on screen
       closeModal();
-      loadFieldHistory(root, today);
+      showToast(`✓ Bag drop kept (${color}${weightRaw > 0 ? `, ${weightRaw} ${unit}` : ''}) — uploading…`);
+      flushOutbox();
     });
   });
 }
@@ -968,16 +921,17 @@ function openBinModal(root) {
       };
       const key = `bin_full|${row.location}|${row.notes}`;
       if (!claimLog(key)) { showToast('This bin was logged under 30 seconds ago — not saved twice', 'error'); submitBtn.disabled = false; return; }
-      let { error } = await insert('field_logs', row);
-      if (error) {
-        const { error: err2 } = await insert('field_logs', { ...row, fill_level: undefined, container_type: undefined });
-        if (err2) { showToast('Failed to save — check connection', 'error'); releaseLog(key); submitBtn.disabled = false; return; }
-        showToast('Bin saved, but fill/container columns are missing — run the schema.sql migration', 'error');
-      } else {
-        showToast(`✓ ${fill} bin logged`);
+      try {
+        await enqueue('bin', { row });
+      } catch {
+        showToast('Could not keep the bin on this phone — try again', 'error');
+        releaseLog(key);
+        submitBtn.disabled = false;
+        return;
       }
       closeModal();
-      loadFieldHistory(root, today);
+      showToast(`✓ ${fill} bin kept — uploading…`);
+      flushOutbox();
     });
   });
 }
@@ -1179,19 +1133,6 @@ async function openGraffitiModal(root) {
       const alectra = isAlectra();
       if (alectra && !photos.length) { showToast('Alectra needs a photo — 2 if you can', 'error'); return; }
       submitBtn.disabled = true;
-
-      const imageUrls = [], savedGPS = []; // savedGPS[i] belongs to imageUrls[i]
-      for (let i = 0; i < photos.length; i++) {
-        submitBtn.textContent = `Uploading ${i + 1}/${photos.length}…`;
-        const url = await uploadPhoto(photos[i]);
-        if (url) { imageUrls.push(url); savedGPS.push(photoGPS[i]); }
-        else if (alectra) { // the report is no use to Alectra without its photos
-          showToast('Photo upload failed — check signal and tap Log again', 'error');
-          submitBtn.disabled = false; submitBtn.textContent = 'Log Graffiti';
-          return;
-        } // otherwise save without that photo, as before
-      }
-      const imageUrl = imageUrls[0] || null;
       const owner = chipValue(ownerGroup) || 'Unknown';
 
       const today = localDateStr();
@@ -1205,19 +1146,15 @@ async function openGraffitiModal(root) {
         surface_type: chipValue(box.querySelector('#g-surface')),
         severity: chipValue(box.querySelector('#g-severity')),
         notes: box.querySelector('#g-notes').value.trim() || null,
-        image_url: imageUrl,
-        image_urls: imageUrls.length ? imageUrls : null,
+        // image_url, image_urls and photo_location are filled in by the outbox
+        // once the photos upload (photo_location[i] belongs to image_urls[i])
         device_location: deviceFix,
-        photo_location: savedGPS.some(Boolean) ? savedGPS : null,
         owner,
         asset_number: alectra ? (assetInput.value || null) : null,
         status: 'Pending',
       };
-      const { error } = await insert('field_logs', row);
-      if (error) { showToast('Failed to save — check connection', 'error'); submitBtn.disabled = false; submitBtn.textContent = 'Log Graffiti'; return; }
-
-      // Also write to graffiti_log for management tracking
-      await insert('graffiti_log', {
+      // Also written to graffiti_log for management tracking (image_link added by the outbox)
+      const log = {
         timestamp:    `${today} 00:00:00`,
         location:     row.location || '',
         gps:          row.location || null,
@@ -1225,12 +1162,19 @@ async function openGraffitiModal(root) {
         surface_type: row.surface_type || null,
         owner,
         notes:        [row.asset_number, row.notes].filter(Boolean).join(' · ') || null,
-        image_link:   imageUrl || null,
-      });
-
+      };
+      // Offline mode: kept on the phone with its photos, then uploaded. A photo
+      // that fails to upload is retried, never dropped (Alectra needs them all).
+      try {
+        await enqueue('graffiti', { row, log, photoGPS: [...photoGPS] }, [...photos]);
+      } catch {
+        showToast('Could not keep the graffiti on this phone — try again', 'error');
+        submitBtn.disabled = false;
+        return;
+      }
       closeModal();
-      showToast('✓ Graffiti logged');
-      loadFieldHistory(root, today);
+      showToast('✓ Graffiti kept — uploading…');
+      flushOutbox();
     });
   });
 }
@@ -1425,39 +1369,32 @@ async function openRemovalModal(root) {
       if (!method) { showToast('Pick the method', 'error'); return; }
       if (!photo) { showToast('Add the after photo', 'error'); return; }
       if (!claimLog('removal')) { showToast('A removal was logged under 30 seconds ago — not saved twice', 'error'); return; }
-      btn.disabled = true; btn.textContent = 'Uploading photo…';
+      btn.disabled = true;
 
-      const afterPhoto = await uploadPhoto(photo);
-      if (!afterPhoto) {
-        releaseLog('removal');
-        showToast('Photo upload failed — check signal and tap Log again', 'error');
-        btn.disabled = false; btn.textContent = 'Log Removal';
-        return;
-      }
-      const graffitiId = spotSel.value ? Number(spotSel.value) : null;
-      const { error } = await insert('graffiti_removals', {
-        graffiti_id: graffitiId,
+      const row = {
+        graffiti_id: spotSel.value ? Number(spotSel.value) : null,
         date_cleaned: date,
         property,
         method,
         minutes,
-        after_photo: afterPhoto,
+        // after_photo is filled in by the outbox once the photo uploads.
+        // created_at is set here, not by Supabase, so a retry can find a row
+        // the first try already saved and not save it twice.
+        created_at: new Date().toISOString(),
         gps: box.querySelector('#r-location').value.trim() || null,
         notes: box.querySelector('#r-notes').value.trim() || null,
-      });
-      if (error) {
+      };
+      try {
+        await enqueue('removal', { row }, [photo]);
+      } catch {
         releaseLog('removal');
-        showToast('Failed to save — check connection', 'error');
-        btn.disabled = false; btn.textContent = 'Log Removal';
+        showToast('Could not keep the removal on this phone — try again', 'error');
+        btn.disabled = false;
         return;
       }
-      if (graffitiId) {
-        const { error: e2 } = await update('graffiti_log', { id: graffitiId }, { status: 'HSC Cleaned', date_cleaned: date });
-        if (e2) showToast('Removal saved, but the spot was not marked cleaned', 'error');
-      }
       closeModal();
-      showToast(`✓ Removal logged (${method})`);
-      loadFieldHistory(root, localDateStr());
+      showToast(`✓ Removal kept (${method}) — uploading…`);
+      flushOutbox();
     });
   });
 }
@@ -1563,6 +1500,7 @@ async function openSupplyModal(root) {
         saved = found.length > 0;
       }
       attempt = { key, logged_at: logRow.logged_at };
+      tagClient(logRow);
       if (!saved) {
         let { error: logErr } = await insert('field_logs', logRow);
         // An object is a reply from Supabase (a missing column); text is no connection
