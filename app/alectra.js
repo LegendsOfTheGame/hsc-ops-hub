@@ -63,6 +63,19 @@ function bartonLatAt(lng) {
   return a.lat + (b.lat - a.lat) * (lng - a.lng) / (b.lng - a.lng);
 }
 
+// Metres from Barton's centre line, at right angles to it: + north, - south.
+// Checked 4 Dec 2026 against the 25 mapped bins: the side it gives matches the
+// house numbers logged next to each bin on the survey walks for all but bin 17.
+export function bartonOffset(lat, lng) {
+  const c = CORNER_LIST;
+  let i = c.findIndex(p => p.lng > lng);
+  if (i <= 0) i = i === 0 ? 1 : c.length - 1;
+  const a = c[i - 1], b = c[i];
+  const k = Math.cos(lat * Math.PI / 180) * 111320;
+  const ax = a.lng * k, ay = a.lat * 111320, dx = b.lng * k - ax, dy = b.lat * 111320 - ay;
+  return (dx * (lat * 111320 - ay) - dy * (lng * k - ax)) / Math.hypot(dx, dy);
+}
+
 // "Barton St E, south side, 35 m west of West Ave N". The side comes from the
 // GPS point against Barton's centre line, so check it when the fix is poor.
 export function bartonPlace(lat, lng) {

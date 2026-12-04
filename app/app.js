@@ -6,6 +6,7 @@ import { showToast, localDateStr, openModal, closeModal, initChips, chipValue, e
 import { renderHome, shiftPlan } from './pages/home.js';
 import { askAgreement }    from './agreement.js';
 import { startSideCheck, stopSideCheck, listenForSideChecks } from './side-check.js';
+import { startSideTracking } from './side-track.js';
 import { renderField }     from './pages/field.js';
 import { renderGraffiti }  from './pages/graffiti.js';
 import { renderSites }     from './pages/sites.js';
@@ -638,7 +639,7 @@ function boot() {
 
   applyRole(role);
   initPunchClock();
-  if (!sideListen) { sideListen = true; listenForSideChecks(); } // side check notification taps
+  if (!sideListen) { sideListen = true; listenForSideChecks(); startSideTracking(); } // side check taps; side from GPS fixes
   startOutbox(); // field saves waiting on this phone: counter + automatic upload
 
   // A login without a role (or with an unknown one) gets no pages: the database

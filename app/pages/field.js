@@ -5,6 +5,7 @@ import { ALECTRA_OWNER, ASSET_RE, nearestAddress } from '../alectra.js';
 import { getRole } from '../auth.js';
 import { tagClient, getPunch, onBreak, toggleBreak, workMsSince } from '../shift-client.js';
 import { sideChecksOn, enableSideChecks, askSide, testSideCheck } from '../side-check.js';
+import { tallyTick, binsForSide } from '../side-track.js';
 
 const SURFACES   = ['Brick','Metal','Glass','Plastic','Concrete','Wood','Other'];
 const SEVERITIES = ['Minor','Moderate','Major'];
@@ -158,6 +159,7 @@ function addTap(key, brand = null) {
   }
   bag.log.push({ key, brand });
   saveCurrentBag(bag);
+  tallyTick(); // a GPS fix every 10th item (every 3rd near a turnaround), for the side of Barton
 }
 
 function undoTap(key) {
@@ -396,11 +398,11 @@ function mountCurrentBag(root) {
     const p = getPunch();
     sideRow.hidden = !p?.check;
     if (!p?.check) return;
-    const key = `${p.side}|${sideChecksOn()}`;
+    const key = `${p.side}|${p.zone}|${sideChecksOn()}`;
     if (key === sideKey) return; // the bag timer calls this every 15 s: redraw only on a change
     sideKey = key;
     const side = p.side === 'S' ? 'South side' : 'North side';
-    sideRow.innerHTML = `<span>📍 ${side}</span>
+    sideRow.innerHTML = `<span>📍 ${side}${p.zone ? ' · watching for the turn' : ''}</span>
       <button class="btn btn-sm btn-secondary" data-act="side">Change</button>
       ${sideChecksOn()
         ? '<button class="btn btn-sm btn-secondary" data-act="test">🔔 Test</button>'
@@ -779,7 +781,8 @@ function openBagModal(root) {
     let wantDrop = draft?.drop || null; // a pick from the draft, set once its chip exists
     const drawDrops = () => {
       const keep = wantDrop || chipValue(dropGroup);
-      const near = bins && here ? bins.map(b => ({ ...b, m: Math.round(metresBetween(here, b)) })).sort((a, b) => a.m - b.m).slice(0, 3) : [];
+      // Only this side's bins on a Barton shift (side-track.js), both sides near a turnaround
+      const near = bins && here ? binsForSide(bins).map(b => ({ ...b, m: Math.round(metresBetween(here, b)) })).sort((a, b) => a.m - b.m).slice(0, 3) : [];
       const chips = near.map(b => ({ value: `pt:${b.id}`, text: `${b.label} · ${b.m} m` }));
       if (getRole() === 'admin') chips.push({ value: 'home', text: 'Home bin' });
       chips.push({ value: 'other', text: 'Other…' });
@@ -1043,7 +1046,7 @@ function openBinModal(root) {
     let bins = null, here = null, hereAcc = null, spotTapped = false, typeTapped = false;
     const drawSpots = () => {
       const keep = chipValue(spotGroup);
-      const near = bins && here ? bins.map(b => ({ ...b, m: Math.round(metresBetween(here, b)) })).sort((a, b) => a.m - b.m).slice(0, 3) : [];
+      const near = bins && here ? binsForSide(bins).map(b => ({ ...b, m: Math.round(metresBetween(here, b)) })).sort((a, b) => a.m - b.m).slice(0, 3) : [];
       const chips = near.map(b => ({ value: `pt:${b.id}`, text: `${b.label} · ${b.m} m` }));
       chips.push({ value: 'other', text: 'Not a mapped bin' });
       spotGroup.innerHTML = chips.map(c => `<button class="chip" data-value="${esc(c.value)}">${esc(c.text)}</button>`).join('');

@@ -102,7 +102,11 @@ export function getGPS() {
   return new Promise((resolve, reject) => {
     if (!navigator.geolocation) { reject('GPS unavailable'); return; }
     navigator.geolocation.getCurrentPosition(
-      pos => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude, acc: Math.round(pos.coords.accuracy) }),
+      pos => {
+        const fix = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: Math.round(pos.coords.accuracy) };
+        window.dispatchEvent(new CustomEvent('hsc:fix', { detail: fix })); // side-track.js: side of Barton
+        resolve(fix);
+      },
       err => reject(err.message),
       // maximumAge 5 s (was 30 s, 4 Dec 2026): at walking pace a 30-second-old
       // fix can be 35 m behind, which is the width of Barton and a bin away

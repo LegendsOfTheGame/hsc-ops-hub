@@ -83,10 +83,21 @@ export function testSideCheck() {
   return call('/test');
 }
 
+// The side the app worked out itself (side-track.js): tell the worker, so
+// the next notification asks about the right side
+export function reportSide(side) {
+  return call('/side', { side });
+}
+
+// An answer from the person: it wins over the app's own reading. The heading
+// follows the side (north = going west, south = going east) and the
+// furthest point starts again from the next fix.
 function saveSide(side) {
   const p = getPunch();
   if (!p) return;
   p.side = side;
+  p.heading = side === 'S' ? 'E' : 'W';
+  p.ext = null;
   localStorage.setItem(PUNCH_KEY, JSON.stringify(p));
   call('/side', { side });
   window.dispatchEvent(new Event('hsc:side'));
