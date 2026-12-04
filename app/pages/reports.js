@@ -1,7 +1,7 @@
 import { select } from '../db.js';
-import { localDateStr, fmtDate, isBiaDay, navigate } from '../utils.js';
+import { localDateStr, fmtDate, isBiaDay, navigate, SEASON_START, notBeforeSeason, reportLocalDate } from '../utils.js';
 import { setPendingWeek } from './stats-post.js';
-import { getRole } from '../auth.js';
+import { getRole, forRole } from '../auth.js';
 import { bagFactor, LITTER_ITEMS, countItems, itemCount, brandCount } from './field.js';
 import { reportCardHtml, mountReportCard } from './report-pdf.js';
 
@@ -21,6 +21,14 @@ export async function renderReports(root) {
         <label style="font-size:12px;color:var(--text-muted)">To <input type="date" id="rm-to" value="${localDateStr()}"></label>
       </div>
       <div id="removal-report"><div class="loading">Loading…</div></div>
+    </div>
+    <div class="card">
+      <div class="card-title">Citizen Reports</div>
+      <div class="toolbar" style="flex-wrap:wrap;gap:8px">
+        <label style="font-size:12px;color:var(--text-muted)">From <input type="date" id="cr-from" value="${notBeforeSeason(`${new Date().getFullYear()}-01-01`)}"></label>
+        <label style="font-size:12px;color:var(--text-muted)">To <input type="date" id="cr-to" value="${localDateStr()}"></label>
+      </div>
+      <div id="citizen-report"><div class="loading">Loading…</div></div>
     </div>
     <div class="card">
       <div class="card-title">Export Options</div>
@@ -49,6 +57,7 @@ export async function renderReports(root) {
 
   mountWasteReport(root);
   mountRemovalReport(root);
+  mountCitizenReport(root);
   mountReportCard(root, loadWaste);
   // Weekly stats post: opens Branded Post on the "Weekly stats" layout for this date's Sun–Sat week
   root.querySelector('#pr-stats')?.addEventListener('click', () => {
@@ -58,7 +67,7 @@ export async function renderReports(root) {
   root.querySelector('#export-csv').addEventListener('click', () => exportCsv(root, false));
   root.querySelector('#export-city').addEventListener('click', () => exportCsv(root, true));
 
-  const { data } = await select('graffiti_log', { order: 'timestamp', ascending: false });
+  const { data } = await select(forRole('graffiti_log'), { order: 'timestamp', ascending: false });
   const rows = data || [];
   const preview = root.querySelector('#rpt-preview');
   if (!preview) return;
@@ -71,7 +80,7 @@ export async function renderReports(root) {
 // dates show nothing; the 2026 season estimate stays a separate figure.
 
 async function mountRemovalReport(root) {
-  const { data, error } = await select('graffiti_removals', { order: 'date_cleaned', ascending: true });
+  const { data, error } = await select(forRole('graffiti_removals'), { order: 'date_cleaned', ascending: true });
   const box = root.querySelector('#removal-report');
   if (!box) return;
   if (error) { box.innerHTML = '<div class="empty-state">Could not load removals.</div>'; return; }
@@ -111,11 +120,59 @@ async function mountRemovalReport(root) {
   draw();
 }
 
+// ── Citizen reports ──────────────────────────────────────────────────────────
+// Website form reports (incoming_reports) and what happened to them, through
+// graffiti_log.report_id and the first removal of that spot. Counts only: no
+// reporter, place or description (reporters stay anonymous, and BIA logins
+// can open this page). Days to clean count from the report date.
+
+async function mountCitizenReport(root) {
+  const [rep, spots, rems] = await Promise.all([
+    select(forRole('incoming_reports')), select(forRole('graffiti_log')), select(forRole('graffiti_removals')),
+  ]);
+  const box = root.querySelector('#citizen-report');
+  if (!box) return;
+  if (rep.error) { box.innerHTML = '<div class="empty-state">Could not load citizen reports.</div>'; return; }
+  const firstRemoval = new Map();
+  for (const r of rems.data || []) {
+    if (r.graffiti_id == null) continue;
+    const prev = firstRemoval.get(r.graffiti_id);
+    if (!prev || r.date_cleaned < prev) firstRemoval.set(r.graffiti_id, r.date_cleaned);
+  }
+  const spotOf = new Map((spots.data || []).filter(s => s.report_id != null).map(s => [s.report_id, s]));
+  const cleanedOn = r => { const s = spotOf.get(r.id); return s ? (firstRemoval.get(s.id) || s.date_cleaned || null) : null; };
+  const draw = () => {
+    const from = root.querySelector('#cr-from').value, to = root.querySelector('#cr-to').value;
+    const rows = (rep.data || []).map(r => ({ ...r, day: reportLocalDate(r) })).filter(r => r.day && (!from || r.day >= from) && (!to || r.day <= to));
+    if (!rows.length) {
+      box.innerHTML = `<div class="empty-state">No citizen reports in this date range.${from >= SEASON_START ? ' Counts start on 1 Jan 2027.' : ''}</div>`;
+      return;
+    }
+    const linked = rows.filter(r => spotOf.has(r.id));
+    const cleaned = linked.filter(cleanedOn);
+    const days = cleaned.map(r => Math.round((new Date(cleanedOn(r)) - new Date(r.day)) / 86400000)).filter(d => d >= 0).sort((a, b) => a - b);
+    const median = days.length ? days[Math.floor((days.length - 1) / 2)] : null;
+    const closed = rows.filter(r => r.status === 'dismissed' || r.status === 'duplicate').length;
+    box.innerHTML = `<div class="waste-stats">
+        ${stat(n0(rows.length), 'reports received', `${n0(rows.filter(r => r.status === 'pending').length)} waiting in the Inbox`)}
+        ${stat(n0(linked.length), 'added to the Graffiti Log', closed ? `${n0(closed)} dismissed or duplicate` : '')}
+        ${stat(n0(cleaned.length), 'cleaned', `${n0(linked.length - cleaned.length)} not cleaned yet`)}
+        ${median != null ? stat(`${n0(median)} day${median === 1 ? '' : 's'}`, 'report to clean (median)', `from ${n0(days[0])} to ${n0(days[days.length - 1])} days`) : stat('—', 'report to clean', 'none cleaned yet')}
+      </div>`;
+  };
+  root.querySelector('#cr-from').addEventListener('change', draw);
+  root.querySelector('#cr-to').addEventListener('change', draw);
+  draw();
+}
+
 // ── BIA waste report ─────────────────────────────────────────────────────────
 
 function defaultSeason() {
   const d = new Date();
-  const y = d.getMonth() < 3 ? d.getFullYear() - 1 : d.getFullYear(); // before April → last season
+  // Before April → last season. From 1 Jan 2027 it never goes back to 2026
+  // (fresh start); until then the 2026 season stays the default.
+  const last = d.getMonth() < 3 ? d.getFullYear() - 1 : d.getFullYear();
+  const y = localDateStr(d) >= SEASON_START ? Math.max(last, +SEASON_START.slice(0, 4)) : last;
   return { from: `${y}-04-01`, to: `${y}-10-31` };
 }
 
@@ -138,7 +195,7 @@ function wasteCardHtml() {
 async function selectAllByType(type) {
   const byId = new Map();
   for (let offset = 0; offset < 50000; offset += 1000) {
-    const { data } = await select('field_logs', { filter: { type }, order: 'logged_at', ascending: true, limit: 1000, offset });
+    const { data } = await select(forRole('field_logs'), { filter: { type }, order: 'logged_at', ascending: true, limit: 1000, offset });
     const page = data || [];
     page.forEach(r => byId.set(r.id, r));
     if (page.length < 1000) break;
@@ -186,12 +243,13 @@ function computeWaste(bags, bins) {
   const countedEq = sum(counted, eq);
   const items = LITTER_ITEMS.map(i => {
     const total = sum(counted, r => itemCount(r.item_counts, i));
-    const byBrand = (i.brands || []).map(b => ({ ...b, total: sum(counted, r => brandCount(r.item_counts, i, b.name)) }));
+    // Brand split: admin only (Haven, 3 Dec 2026)
+    const byBrand = getRole() !== 'admin' ? [] : (i.brands || []).map(b => ({ ...b, total: sum(counted, r => brandCount(r.item_counts, i, b.name)) }));
     return { ...i, total, byBrand, perBag: countedEq ? total / countedEq : 0, est: countedEq ? total / countedEq * bagsEq : 0 };
   });
 
   return {
-    bagCount: bags.length, bagsEq, photoCount: bags.filter(r => r.image_url).length,
+    bagCount: bags.length, bagsEq, photoCount: bags.filter(r => r.image_url || r.has_photo).length,
     weighedCount: weighed.length, weighedKg, kgPerEq, estKg,
     timedCount: timed.length, avgMin: timed.length ? timedMin / timed.length : 0, minPerEq, estHours,
     countedCount: counted.length, items,
@@ -204,13 +262,30 @@ const n0 = v => Math.round(v).toLocaleString('en-CA');
 const n1 = v => (+v.toFixed(1)).toLocaleString('en-CA');
 const money = v => '$' + v.toLocaleString('en-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-// e.g. "<br>Tim Hortons 12 (60%) · McDonald's 5 (25%) · Other 3 (15%)"
+// e.g. "<br>McDonald's 5 · Tim Hortons 12 · Other 3". Counts only, in the
+// fixed BRANDS order (no shares, no ranking: Haven, 3 Dec 2026). Admin only:
+// byBrand is empty for other logins.
 function brandSplit(item) {
-  const branded = item.byBrand.reduce((s, b) => s + b.total, 0);
-  if (!branded) return '';
-  return '<br>' + item.byBrand.filter(b => b.total)
-    .sort((a, b) => b.total - a.total)
-    .map(b => `${b.name} ${n0(b.total)} (${Math.round(b.total / branded * 100)}%)`).join(' · ');
+  if (!item.byBrand.some(b => b.total)) return '';
+  return '<br>' + item.byBrand.filter(b => b.total).map(b => `${b.name} ${n0(b.total)}`).join(' · ');
+}
+
+// Admin only: brand counts by month for every item that has brands
+function brandTotalsHtml(bags) {
+  const branded = LITTER_ITEMS.filter(i => i.brands);
+  const months = [...new Set(bags.map(r => (r.date || '').slice(0, 7)))].filter(Boolean).sort();
+  const cell = (rows, i, b) => n0(rows.reduce((s, r) => s + brandCount(r.item_counts, i, b.name), 0));
+  const row = (label, rows) => `<tr><td>${label}</td>${branded.map(i => i.brands.map(b => `<td>${cell(rows, i, b)}</td>`).join('')).join('')}</tr>`;
+  if (!branded.length || !bags.some(r => branded.some(i => i.brands.some(b => brandCount(r.item_counts, i, b.name))))) return '';
+  return `<div style="margin-top:16px;padding:12px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:6px">
+    <strong style="font-size:13px">Brand totals</strong>
+    <div style="overflow-x:auto;margin-top:8px"><table class="data-table">
+      <thead><tr><th>Month</th>${branded.map(i => i.brands.map(b => `<th>${i.icon} ${b.name}</th>`).join('')).join('')}</tr></thead>
+      <tbody>${months.map(m => { const [y, mo] = m.split('-'); return row(`${MONTHS[+mo - 1] || '—'} ${y}`, bags.filter(r => (r.date || '').startsWith(m))); }).join('')}
+        ${months.length > 1 ? row('<strong>Total</strong>', bags) : ''}</tbody>
+    </table></div>
+    <div style="font-size:11px;color:var(--text-muted);margin-top:4px">Admin only — not shown to BIA logins. Counts of items tapped with a brand. Bags counted before brands were added have no brand split.</div>
+  </div>`;
 }
 
 function stat(num, lbl, sub = '') {
@@ -279,6 +354,7 @@ function renderWaste(root) {
   </table></div>`;
 
   if (getRole() === 'admin') {
+    html += brandTotalsHtml(bags);
     html += `<div style="margin-top:16px;padding:12px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:6px">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px">
         <strong>Budget check</strong>
@@ -322,8 +398,10 @@ async function exportWasteCsv(root) {
   const to   = root.querySelector('#w-to').value;
   const rows = inRange([...bags, ...bins], from, to).sort((a, b) => (a.logged_at || '').localeCompare(b.logged_at || ''));
 
+  const brandsOf = i => getRole() === 'admin' ? i.brands || [] : []; // brand columns: admin only
+  const bia = getRole() === 'bia'; // the bia_ view has no photo links or notes, so leave the columns out
   const header = ['date','time','type','bag_color','orange_equivalent','weight_kg','weight_lb','minutes',
-    ...LITTER_ITEMS.flatMap(i => [i.key, ...(i.brands || []).map(b => `${i.key}_${b.short.toLowerCase()}`)]),'fill_level','container_type','location','photo_url','notes'];
+    ...LITTER_ITEMS.flatMap(i => [i.key, ...brandsOf(i).map(b => `${i.key}_${b.short.toLowerCase()}`)]),'fill_level','container_type','location', ...(bia ? [] : ['photo_url','notes'])];
   const lines = rows.map(r => {
     const isBag = r.type === 'bag_drop';
     const kg = parseFloat(r.bag_weight_kg) || null;
@@ -334,9 +412,9 @@ async function exportWasteCsv(root) {
       kg ?? '', kg ? +(kg * LB_PER_KG).toFixed(1) : '', r.bag_minutes ?? '',
       ...LITTER_ITEMS.flatMap(i => [
         isBag && r.item_counts ? itemCount(r.item_counts, i) : '',
-        ...(i.brands || []).map(b => isBag && r.item_counts ? brandCount(r.item_counts, i, b.name) : ''),
+        ...brandsOf(i).map(b => isBag && r.item_counts ? brandCount(r.item_counts, i, b.name) : ''),
       ]),
-      r.fill_level || '', r.container_type || '', r.location || '', r.image_url || '', r.notes || '',
+      r.fill_level || '', r.container_type || '', r.location || '', ...(bia ? [] : [r.image_url || '', r.notes || '']),
     ].map(v => JSON.stringify(v ?? '')).join(',');
   });
 
@@ -366,11 +444,13 @@ async function saveCsv(filename, csv) {
 }
 
 async function exportCsv(root, cityOnly) {
-  const { data } = await select('graffiti_log', { order: 'timestamp', ascending: true });
+  const { data } = await select(forRole('graffiti_log'), { order: 'timestamp', ascending: true });
   let rows = data || [];
   if (cityOnly) rows = rows.filter(r => r.status === 'Pending' || r.status === 'Reported to City');
 
-  const cols = ['id','timestamp','location','gps','surface_type','graffiti_type','status','owner','difficulty','reported_to_city_date','date_cleaned','notes'];
+  // BIA copies: no notes (reporter names can sit there); owner comes pre-filtered by the view
+  const cols = ['id','timestamp','location','gps','surface_type','graffiti_type','status','owner','difficulty','reported_to_city_date','date_cleaned',
+    ...(getRole() === 'bia' ? [] : ['notes'])];
   const header = cols.join(',');
   const csvRows = rows.map(r => cols.map(c => JSON.stringify(r[c] ?? '')).join(','));
   const csv = [header, ...csvRows].join('\n');

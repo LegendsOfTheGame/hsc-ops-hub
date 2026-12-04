@@ -188,7 +188,7 @@ function renderTable(root) {
         <td>${statusBadge(r.status)}${(() => {
           const rem = removalsBySpot.get(r.id);
           return rem?.length ? `<div style="font-size:11px;color:var(--text-muted);margin-top:3px">Cleaned ${rem.length}× · last ${esc(fmtDate(rem[0].date_cleaned))}</div>` : '';
-        })()}</td>
+        })()}${r.report_id ? '<div style="font-size:11px;color:var(--text-muted);margin-top:3px">📥 From a citizen report</div>' : ''}</td>
         <td style="font-size:12px;color:var(--text-secondary)">${esc(r.owner || '—')}</td>
         <td style="font-size:12px">${esc(r.surface_type || '—')}</td>
         <td>${r.difficulty ? diffBadge(r.difficulty) : '—'}</td>

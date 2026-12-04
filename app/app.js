@@ -1,8 +1,10 @@
 import { isDemo, tryDemoLogin, exitDemo } from './demo.js'; // must stay first: installs the demo guards
 import { select, insert } from './db.js';
 import { isAuthenticated, login, logout, startActivityWatcher, getAuthUser, getRole } from './auth.js';
-import { showToast, localDateStr } from './utils.js';
-import { renderHome }      from './pages/home.js';
+import { showToast, localDateStr, openModal, closeModal, initChips, chipValue, esc,
+         TURN_FULL, TURN_SHORT, fullRouteDue } from './utils.js';
+import { renderHome, shiftPlan } from './pages/home.js';
+import { askAgreement }    from './agreement.js';
 import { renderField }     from './pages/field.js';
 import { renderGraffiti }  from './pages/graffiti.js';
 import { renderSites }     from './pages/sites.js';
@@ -19,6 +21,7 @@ import { renderBylaw }     from './pages/bylaw.js';
 import { renderSurvey }    from './pages/survey.js';
 import { renderBranded }   from './pages/branded.js';
 import { renderOwners }    from './pages/owners.js';
+import { renderHotspots }  from './pages/hotspots.js';
 
 const PAGES = {
   home:      renderHome,
@@ -38,6 +41,7 @@ const PAGES = {
   survey:    renderSurvey,
   branded:   renderBranded,
   owners:    renderOwners,
+  hotspots:  renderHotspots,
 };
 
 // ── Roles ─────────────────────────────────────────────────────────────────────
@@ -107,6 +111,87 @@ function shiftCutoff(start) {
   return cutoff;
 }
 
+// End Shift asks where the route turned back on Barton (shifts.turnaround).
+// Preset: Ferguson when the full route is due (none in the last 6 days), else
+// Victoria. Resolves to the answer, or null if the dialog is closed (the shift
+// then stays open). The Pinch trip is not asked: it follows from the weekday.
+async function askTurnaround(date) {
+  let preset = TURN_SHORT;
+  try {
+    const { data } = await select('shifts', { order: 'date', ascending: false, limit: 30 });
+    if (fullRouteDue(data || [], date)) preset = TURN_FULL;
+  } catch { /* offline: keep the short-route preset */ }
+
+  return new Promise(resolve => {
+    let done = false;
+    const finish = v => { if (done) return; done = true; resolve(v); };
+    const chip = (v, text) => `<button class="chip${v === preset ? ' selected' : ''}" data-value="${v}">${esc(text)}</button>`;
+    openModal(`
+      <div class="modal-header">
+        <h2>End Shift</h2>
+        <button class="modal-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label>Turned around at</label>
+          <div class="chip-group" id="turn-at">
+            ${chip(TURN_FULL, 'Ferguson (full)')}
+            ${chip(TURN_SHORT, 'Victoria (short)')}
+            ${chip('other', 'Other crossing')}
+          </div>
+          <input type="text" id="turn-other" placeholder="e.g. Wentworth" hidden style="margin-top:6px">
+          <div class="gps-hint" id="turn-hint">${preset === TURN_FULL ? 'Full route due: none in the last 6 days' : 'Full route done in the last 6 days'}</div>
+        </div>
+        <div class="btn-group">
+          <button class="btn btn-primary" id="turn-save">End Shift</button>
+          <button class="btn btn-secondary" id="turn-cancel">Cancel</button>
+        </div>
+      </div>`, box => {
+      const group = box.querySelector('#turn-at');
+      const other = box.querySelector('#turn-other');
+      initChips(group);
+      group.addEventListener('click', () => {
+        other.hidden = chipValue(group) !== 'other';
+        if (!other.hidden) other.focus();
+      });
+      box.closest('.modal-backdrop').addEventListener('click', e => {
+        if (e.target.classList.contains('modal-backdrop') || e.target.closest('.modal-close')) finish(null);
+      });
+      box.querySelector('#turn-cancel').addEventListener('click', () => { closeModal(); finish(null); });
+      box.querySelector('#turn-save').addEventListener('click', () => {
+        const v = chipValue(group);
+        const text = other.value.trim();
+        if (v === 'other' && !text) { showToast('Enter the crossing name', 'error'); return; }
+        closeModal();
+        finish(v === 'other' ? text : v);
+      });
+    });
+  });
+}
+
+// Start Shift: when today's forecast needs the weather agreement (HSC policy,
+// see agreement.js), ask for it first. Resolves to { ok, agreement }. ok=false
+// means the worker did not agree, so the shift does not start. With no
+// forecast row or no hours (offline, or before the 05:50 run) there is nothing
+// to check, and the shift starts without an agreement.
+async function weatherAgreement(date) {
+  try {
+    const { data, error } = await select('daily_forecast', { filter: { date } });
+    const row = !error && data?.[0];
+    // Before 06:00 the 05:50 EC hours may not exist yet: use the 20:00
+    // prediction (EC forecast as at 20:00 the evening before). Never after 06:00.
+    const usePrediction = !row?.hours?.length && new Date().getHours() < 6 && row?.prediction?.hours?.length;
+    const hours = row?.hours?.length ? row.hours : usePrediction ? row.prediction.hours : null;
+    if (!hours) return { ok: true, agreement: null };
+    const plan = shiftPlan({ hours, alerts: row.alerts || [], aqhi: row.aqhi, weekday: new Date().getDay() });
+    if (!plan.agreement) return { ok: true, agreement: null };
+    const agreement = await askAgreement(plan.agreement + (usePrediction ? ' (prediction made at 20:00 the evening before)' : ''));
+    return { ok: !!agreement, agreement };
+  } catch {
+    return { ok: true, agreement: null };
+  }
+}
+
 function getPunch() {
   try { return JSON.parse(localStorage.getItem(PUNCH_KEY)); } catch { return null; }
 }
@@ -124,7 +209,7 @@ function initPunchClock() {
   let saving = false;
 
   // The open shift stays on the phone until Supabase accepts it — a refused save is never lost
-  async function endShift(punch, endTime, auto) {
+  async function endShift(punch, endTime, auto, turnaround = null) {
     if (saving) return;
     saving = true;
     const ms    = endTime.getTime() - new Date(punch.start).getTime();
@@ -134,7 +219,9 @@ function initPunchClock() {
       hours,
       start_time: punch.start,
       end_time:   endTime.toISOString(),
-      notes:      auto ? 'Clocked via punch clock · ended automatically at cutoff' : 'Clocked via punch clock',
+      turnaround,
+      ...(punch.agreement ? { agreement: punch.agreement } : {}), // only sent when there is one
+      notes:    auto ? 'Clocked via punch clock · ended automatically at cutoff' : 'Clocked via punch clock',
     });
     saving = false;
     if (error) {
@@ -183,16 +270,21 @@ function initPunchClock() {
   btn.addEventListener('click', async () => {
     const punch = getPunch();
     if (!punch) {
+      const check = await weatherAgreement(localDateStr());
+      if (!check.ok) { showToast('Shift not started: the weather agreement was not accepted'); return; }
       const now = new Date();
       localStorage.setItem(PUNCH_KEY, JSON.stringify({
         start: now.toISOString(),
         date: localDateStr(now),
+        agreement: check.agreement,
       }));
     } else {
+      const turnaround = await askTurnaround(punch.date);
+      if (turnaround === null) return; // dialog closed: the shift stays open
       const cutoff  = shiftCutoff(punch.start);
       const rounded = roundToQuarter(new Date());
       const auto    = rounded >= cutoff;
-      await endShift(punch, auto ? cutoff : rounded, auto);
+      await endShift(punch, auto ? cutoff : rounded, auto, turnaround);
       return;
     }
     updateDisplay();
@@ -376,6 +468,14 @@ function boot() {
 
   applyRole(role);
   initPunchClock();
+
+  // A login without a role (or with an unknown one) gets no pages: the database
+  // gives it no rows either. Haven sets the role in Supabase app_metadata.
+  if (role !== 'admin' && !ROLE_PAGES[role]) {
+    document.getElementById('page-root').innerHTML = `<div class="empty-state"><div class="icon">🔒</div>This login has no access yet. Ask Haven to set it up.</div>`;
+    startActivityWatcher(handleSessionTimeout);
+    return;
+  }
 
   const startPage = role === 'bia' ? 'reports' : 'home';
   navigate(startPage);

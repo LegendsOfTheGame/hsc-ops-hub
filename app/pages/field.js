@@ -1,7 +1,8 @@
 import { select, insert, update } from '../db.js';
-import { showToast, openModal, closeModal, getGPS, coordsStr, initChips, chipValue, localDateStr, fmtDate, fmtDateTime, shrinkPhoto, readPhotoMeta, esc, safeUrl } from '../utils.js';
+import { showToast, openModal, closeModal, getGPS, coordsStr, initChips, chipValue, setChip, localDateStr, fmtDate, fmtDateTime, shrinkPhoto, readPhotoMeta, esc, safeUrl, reportLocalDate } from '../utils.js';
 import { uploadPhoto } from '../photos.js';
-import { ALECTRA_OWNER, ASSET_RE } from '../alectra.js';
+import { ALECTRA_OWNER, ASSET_RE, nearestAddress } from '../alectra.js';
+import { getRole } from '../auth.js';
 
 const SURFACES   = ['Brick','Metal','Glass','Plastic','Concrete','Wood','Other'];
 const SEVERITIES = ['Minor','Moderate','Major'];
@@ -132,7 +133,7 @@ async function saveBagRow(row) {
   const { error } = await insert('field_logs', row);
   if (!error) return null;
   // Waste columns missing — keep the bag (details are in notes) and flag it
-  const { error: err2 } = await insert('field_logs', { ...row, bag_weight_kg: undefined, bag_minutes: undefined, item_counts: undefined, image_url: undefined, notes: `${row.notes} · photo ${row.image_url}` });
+  const { error: err2 } = await insert('field_logs', { ...row, bag_weight_kg: undefined, bag_minutes: undefined, item_counts: undefined, image_url: undefined, drop_point_id: undefined, drop_spot: undefined, notes: `${row.notes} · photo ${row.image_url}` });
   return err2 || 'fallback';
 }
 
@@ -564,6 +565,10 @@ async function loadFieldHistory(root, today) {
   const hist = root.querySelector('#field-history');
   if (!hist) return;
   if (!rows.length) { hist.innerHTML = '<div class="empty-state">Nothing logged yet today.</div>'; return; }
+  const binLabel = new Map((await dropBins()).map(b => [b.id, b.label]));
+  const dropText = r => r.type !== 'bag_drop' ? ''
+    : r.drop_point_id ? `→ ${binLabel.get(r.drop_point_id) || `bin #${r.drop_point_id}`} · `
+    : r.drop_spot && (r.drop_spot !== 'Home bin' || getRole() === 'admin') ? `→ ${r.drop_spot} · ` : '';
 
   hist.innerHTML = `<table class="data-table">
     <thead><tr><th>Time</th><th>Type</th><th>Location / Property</th><th>Notes</th></tr></thead>
@@ -572,7 +577,7 @@ async function loadFieldHistory(root, today) {
         <td style="white-space:nowrap">${fmtDateTime(r.logged_at)}</td>
         <td>${typeLabel(r)}</td>
         <td>${esc(r.property_name || r.location || '—')}</td>
-        <td style="color:var(--text-muted)">${r.image_url && r.type === 'bag_drop' ? `<a href="${safeUrl(r.image_url)}" target="_blank" rel="noopener">📷</a> ` : ''}${esc(r.notes || '—')}</td>
+        <td style="color:var(--text-muted)">${r.image_url && r.type === 'bag_drop' ? `<a href="${safeUrl(r.image_url)}" target="_blank" rel="noopener">📷</a> ` : ''}${esc(dropText(r))}${esc(r.notes || '—')}</td>
       </tr>`).join('')}
     </tbody>
   </table>`;
@@ -678,6 +683,12 @@ function openBagModal(root) {
         <div class="gps-hint" id="bag-gps-hint"></div>
       </div>
       <div class="form-group">
+        <label>Drop Spot <span style="font-weight:400;font-size:11px">(where the bag went)</span></label>
+        <div class="chip-group" id="bag-drop"></div>
+        <input type="text" id="bag-drop-other" placeholder="e.g. BIA office" hidden style="margin-top:6px">
+        <div class="gps-hint" id="bag-drop-hint">Finding the nearest bins…</div>
+      </div>
+      <div class="form-group">
         <label>Notes <span style="font-weight:400;font-size:11px">(optional)</span></label>
         <input type="text" id="bag-notes" placeholder="e.g. corner of Barton + Wentworth">
       </div>
@@ -691,8 +702,47 @@ function openBagModal(root) {
   openModal(html, box => {
     box.querySelector('#bag-cancel').addEventListener('click', closeModal);
 
+    // Drop spot: the 3 mapped bins nearest the phone, the home bin (admin
+    // only: it is Haven's own bin, never shown to other logins), or Other.
+    // The nearest bin is picked for you only when it is within 30 m, the
+    // same distance the Dec 2026 backfill used. A tap always wins.
+    const dropGroup = box.querySelector('#bag-drop');
+    const dropOther = box.querySelector('#bag-drop-other');
+    const dropHint  = box.querySelector('#bag-drop-hint');
+    initChips(dropGroup);
+    let bins = null, here = null, dropTapped = false;
+    const drawDrops = () => {
+      const keep = chipValue(dropGroup);
+      const near = bins && here ? bins.map(b => ({ ...b, m: Math.round(metresBetween(here, b)) })).sort((a, b) => a.m - b.m).slice(0, 3) : [];
+      const chips = near.map(b => ({ value: `pt:${b.id}`, text: `${b.label} · ${b.m} m` }));
+      if (getRole() === 'admin') chips.push({ value: 'home', text: 'Home bin' });
+      chips.push({ value: 'other', text: 'Other…' });
+      dropGroup.innerHTML = chips.map(c => `<button class="chip" data-value="${esc(c.value)}">${esc(c.text)}</button>`).join('');
+      let pick = keep && chips.some(c => c.value === keep) ? keep : null;
+      if (!dropTapped && near[0] && near[0].m <= 30) pick = `pt:${near[0].id}`;
+      if (pick) setChip(dropGroup, pick);
+      dropOther.hidden = chipValue(dropGroup) !== 'other';
+      dropHint.textContent = !bins ? 'Finding the nearest bins…'
+        : !here ? 'Nearest bins show after a GPS fix'
+        : !dropTapped && pick?.startsWith('pt:') ? 'Picked by GPS — tap another spot if the bag went somewhere else' : '';
+    };
+    dropGroup.addEventListener('click', e => {
+      if (!e.target.closest('.chip')) return;
+      dropTapped = true;
+      drawDrops();
+    });
+    dropBins().then(b => { bins = b; drawDrops(); });
+    box.querySelector('#bag-location').addEventListener('change', e => {
+      const p = parseLatLng(e.target.value);
+      if (p) { here = p; drawDrops(); }
+    });
+    drawDrops();
+
     // Auto-GPS
-    autoGPS(box, '#bag-location', '#bag-gps', '#bag-gps-hint');
+    autoGPS(box, '#bag-location', '#bag-gps', '#bag-gps-hint', () => false, c => {
+      const p = parseLatLng(coordsStr(c));
+      if (p) { here = p; drawDrops(); }
+    });
 
     const colorGroup = box.querySelector('#bag-color');
     const colorHint  = box.querySelector('#bag-color-hint');
@@ -764,6 +814,10 @@ Check the decimal point. Save this weight?`)) {
       const minsRaw   = parseFloat(box.querySelector('#bag-minutes').value);
       const minutes   = minsRaw > 0 ? Math.round(minsRaw) : null;
 
+      const drop = chipValue(dropGroup);
+      const dropText = dropOther.value.trim();
+      if (drop === 'other' && !dropText) { showToast('Type where the bag went, or pick a bin', 'error'); dropOther.focus(); return; }
+
       const counts = {};
       const brands = {};
       box.querySelectorAll('.tally-input input').forEach(inp => {
@@ -812,6 +866,8 @@ Check the decimal point. Save this weight?`)) {
         item_counts: itemTotal ? counts : null,
         image_url: photoUrl,
         notes: summary.join(' · ') + (userNotes ? ` — ${userNotes}` : ''),
+        drop_point_id: drop?.startsWith('pt:') ? +drop.slice(3) : null,
+        drop_spot: drop === 'home' ? 'Home bin' : drop === 'other' ? dropText : null,
       };
       const result = await saveBagRow(row);
       if (result && result !== 'fallback') {
@@ -1200,6 +1256,25 @@ function metresBetween(a, b) {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 
+// Bag drop spots: the mapped trash bins in street_points (Oct 2026 survey).
+// Point 2 duplicates point 5, and cardboard bins take no bags. A City bin is
+// named by its nearest surveyed place; a business bin by its business.
+let dropBinsCache = null;
+function dropBins() {
+  dropBinsCache ||= (async () => {
+    const { data, error } = await select('street_points');
+    if (error) { dropBinsCache = null; return []; }
+    const rows = (data || []).filter(p => (p.kind === 'City litter bin' || p.kind === 'Business bin')
+      && p.lat != null && p.lng != null && p.id !== 2 && p.bin_type !== 'Cardboard');
+    return Promise.all(rows.map(async p => {
+      if (p.kind === 'Business bin') return { id: p.id, lat: p.lat, lng: p.lng, label: `${p.business || 'Business'} bin` };
+      const near = await nearestAddress(p.lat, p.lng);
+      return { id: p.id, lat: p.lat, lng: p.lng, label: near ? `Bin near ${near.name || near.label}` : `Bin #${p.id}` };
+    }));
+  })();
+  return dropBinsCache;
+}
+
 async function openRemovalModal(root) {
   const [{ data: spotsData }, { data: surveyData }] = await Promise.all([
     select('graffiti_log', { order: 'timestamp', ascending: false }),
@@ -1557,7 +1632,7 @@ async function loadCitizenReports(root) {
       <div class="cr-main">
         <div class="cr-location">${esc(r.location || '—')}</div>
         <div class="cr-desc">${esc(firstLine)}</div>
-        <div class="cr-meta">${esc(r.source_id || '')} · ${esc(r.date || '')}</div>
+        <div class="cr-meta">${esc(r.source_id || '')} · ${esc(reportLocalDate(r))}</div>
       </div>
       <button class="btn btn-sm btn-secondary cr-done" data-id="${esc(r.id)}">✓ Done</button>
     </div>`;

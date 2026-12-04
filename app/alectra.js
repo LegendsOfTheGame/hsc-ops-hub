@@ -12,7 +12,7 @@ export const ASSET_RE = /^[A-Z]\d{5,7}$/; // 1 letter + 5–7 digits, e.g. P1222
 // Which side each street meets is Haven's list (3 Nov 2026): north side = odd
 // numbers, south side = even. OSM also shows St Matthews (north) and Smith
 // (north); Haven's list wins.
-const CORNERS = {
+export const CORNERS = {
   'Ferguson Ave N':   [43.262233, -79.858204, 'NS'],
   'Wellington St N':  [43.261648, -79.855886, 'NS'],
   'West Ave N':       [43.261324, -79.854583, 'S'],

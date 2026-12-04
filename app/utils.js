@@ -102,6 +102,32 @@ export function setChip(container, value) {
 export const NON_BIA_DATES = new Set(['2026-12-01']);
 export const isBiaDay = r => !NON_BIA_DATES.has(r.date || r.logged_at?.slice(0, 10) || '');
 
+// 2027 starts fresh (Haven, 3 Dec 2026: "Hide 2026"). Season cards do not
+// default to a date before this once 2027 begins (the Citizen Reports card
+// starts here now). 2026 rows stay in Supabase as history, and the date
+// pickers can still go back to them.
+export const SEASON_START = '2027-01-01';
+export const notBeforeSeason = from => (from < SEASON_START ? SEASON_START : from);
+
+// ── Route turnaround ─────────────────────────────────────────────────────────
+// 2027 BIA rule (Haven, 3 Dec 2026): the full route turns back at Ferguson once
+// a week; the short route turns back at Victoria on the other days. Not a fixed
+// weekday: the full route is due when no shift from 6 days before `dateStr` up
+// to `dateStr` itself turned back at Ferguson (an earlier shift the same day
+// counts). shifts.turnaround holds the answer from End Shift.
+export const TURN_FULL  = 'Ferguson';
+export const TURN_SHORT = 'Victoria';
+export function fullRouteDue(shifts, dateStr = localDateStr()) {
+  const from = new Date(`${dateStr}T12:00:00`);
+  from.setDate(from.getDate() - 6);
+  const since = localDateStr(from);
+  return !shifts.some(s => s.turnaround === TURN_FULL && s.date >= since && s.date <= dateStr);
+}
+
+// Citizen reports are stored in UTC (4 Dec 2026). The local (Hamilton) day of
+// a report comes from its timestamp; the UTC date column is only a fallback.
+export const reportLocalDate = r => r.sync_timestamp ? localDateStr(new Date(r.sync_timestamp)) : (r.date || '');
+
 export function localDateStr(d = new Date()) {
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }

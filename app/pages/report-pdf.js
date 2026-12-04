@@ -8,6 +8,9 @@
 import { select } from '../db.js';
 import { localDateStr, showToast, isBiaDay } from '../utils.js';
 import { bagFactor, LITTER_ITEMS, countItems, itemCount, brandCount } from './field.js';
+import { getRole, forRole } from '../auth.js';
+import { biaHotspots, colourFor, SCALE, NO_DATA, BIA_CORNERS } from '../hotspot-data.js';
+import { drawHotspots } from './hotspots-pdf.js';
 
 const LB_PER_KG   = 2.20462;
 const COLORS      = ['Orange', 'Yellow', 'Clear'];
@@ -111,17 +114,26 @@ export function mountReportCard(root, loadWaste) {
     btn.disabled = true;
     btn.textContent = 'Loading…';
     try {
-      const [{ bags, bins }, { data: shifts }, { data: supplies }, { data: inv }] = await Promise.all([
-        loadWaste(), select('shifts'), select('field_logs', { filter: { type: 'supply_use' } }), select('inventory_items'),
+      // Hotspots need the private route line, which only an admin login can
+      // read (Haven, 3 Dec 2026: admin copies only). Other roles skip the request.
+      const [{ bags, bins }, { data: shifts }, { data: supplies }, { data: inv }, route] = await Promise.all([
+        loadWaste(), select(forRole('shifts')), select(forRole('field_logs'), { filter: { type: 'supply_use' } }), select('inventory_items'),
+        getRole() === 'admin' ? select('routes', { filter: { id: 'primary' } }) : Promise.resolve({ data: [] }),
       ]);
       // bags and bins arrive already filtered by loadWaste
-      openReport(mode, date, { bags, bins, shifts: (shifts || []).filter(isBiaDay), supplies: (supplies || []).filter(isBiaDay), inv: inv || [] });
+      openReport(mode, date, { bags, bins, shifts: (shifts || []).filter(isBiaDay), supplies: (supplies || []).filter(isBiaDay), inv: inv || [],
+        routeLine: route.data?.[0]?.line || null });
     } finally {
       btn.disabled = false;
       btn.textContent = 'Open Report';
     }
   });
 }
+
+// Method note (3 Dec 2026): weight, colour, minutes, tally and photo were added
+// to the bag log on 9 Oct 2026. Bags before that have GPS only, so the note must
+// not say "every bag". The report's own "x of y bags" lines give the counts.
+const METHOD_NOTE = 'Each bag is logged in the field with its GPS location as it is filled. Since 9 Oct 2026, each bag is also logged with its colour, its weight on a luggage scale, the time spent filling it, a hand tally of the items found and a timestamped photo. The figures above show how many bags in this period have each one. Full bins are logged with GPS when found. Photos are kept on file and are available on request.';
 
 function summarize(bags) {
   const byColor = COLORS.map(color => {
@@ -135,7 +147,8 @@ function summarize(bags) {
   const items = LITTER_ITEMS.map(i => ({
     ...i,
     total: bags.reduce((s, r) => s + itemCount(r.item_counts, i), 0),
-    byBrand: (i.brands || []).map(b => ({ ...b, total: bags.reduce((s, r) => s + brandCount(r.item_counts, i, b.name), 0) })),
+    // Brand split: admin copies only (Haven, 3 Dec 2026). Other logins get the item's hint instead.
+    byBrand: getRole() !== 'admin' ? [] : (i.brands || []).map(b => ({ ...b, total: bags.reduce((s, r) => s + brandCount(r.item_counts, i, b.name), 0) })),
   }));
   return {
     count:   bags.length,
@@ -153,7 +166,8 @@ function summarizeSupplies(rows, inv) {
   const unitOf = name => inv.find(i => i.name === name)?.unit || '';
   const byItem = new Map();
   for (const r of rows) {
-    const m = String(r.notes || '').match(/^(.*?) ×([\d.]+)/);
+    // BIA logins get supply_name/supply_qty from the view instead of the notes
+    const m = r.supply_name != null ? [null, r.supply_name, r.supply_qty] : String(r.notes || '').match(/^(.*?) ×([\d.]+)/);
     if (!m) continue;
     const e = byItem.get(m[1]) || { name: m[1], qty: 0, uses: 0, unit: unitOf(m[1]) };
     e.qty += parseFloat(m[2]) || 0;
@@ -201,7 +215,12 @@ function buildReport(mode, date, all) {
   const title    = KIND_TITLE[mode];
   const subtitle = mode === 'month' ? `${MONTH_NAMES[parseLocal(from).getMonth()]} ${parseLocal(from).getFullYear()}`
                  : mode === 'week'  ? `Week of ${longDate(from)} – ${longDate(to)}` : longDate(from);
-  const ctx = { mode, from, to, title, subtitle, root };
+  // BIA-safe hotspot numbers for the whole report period (admin copies only)
+  let hot = null;
+  if (all.routeLine?.coordinates?.length) {
+    try { hot = biaHotspots(all.routeLine, all.bags, all.shifts, from, to); } catch (e) { console.error('hotspots', e); }
+  }
+  const ctx = { mode, from, to, title, subtitle, root, hot };
 
   let html = `
     <header class="pr-head">
@@ -218,7 +237,8 @@ function buildReport(mode, date, all) {
   }
 
   html += bodyHtml(root, 0);
-  html += `<footer class="pr-method">Each bag is weighed on a luggage scale and logged in the field as it is filled: bag colour, weight, time spent filling it, GPS location and a hand tally of items found. Full bins are logged with GPS when found. A timestamped photo of every bag is kept on file and is available on request.</footer>`;
+  if (hot) html += hotspotHtml(hot);
+  html += `<footer class="pr-method">${esc(METHOD_NOTE)}</footer>`;
   return { html, from, to, ctx };
 }
 
@@ -326,6 +346,56 @@ function bodyHtml(d, depth) {
   return html;
 }
 
+// On-screen hotspot block: the same strip, legend and table as the PDF
+const SIDE_ORDER = { 'north side': 0, 'south side': 1, 'off Barton': 2 };
+function hotspotHtml(hot) {
+  const { rows, top, walks, kg, extras = [], noWeight = 0 } = hot;
+  if (!rows.some(r => r.value != null) && !extras.length) {
+    return `<section><h2>Litter hotspots on Barton</h2><p class="pr-empty">No weighed bags were logged on Barton in this period.</p></section>`;
+  }
+  const n2 = v => (+v).toFixed(2);
+  const box = (r, row) => {
+    const a = Math.min(r.x0, r.x1) * 100, w = Math.max(0.3, Math.abs(r.x1 - r.x0) * 100);
+    return `<i style="left:${a}%;width:${w}%;top:${row * 24}px;background:${colourFor(r.value, top)}" title="${esc(r.label)}"></i>`;
+  };
+  const ordered = [...rows].sort((p, q) => (SIDE_ORDER[p.where] - SIDE_ORDER[q.where]) || (p.where === 'south side' ? p.x0 - q.x0 : q.x0 - p.x0));
+  // Off-Barton sections as spurs above the N row (same design as the PDF):
+  // a box centred over its corners, stems down to the corners, a ring where
+  // the spur joins Barton, and a thin line where the N row is not walked.
+  const spurs = rows.filter(r => r.where === 'off Barton');
+  const spurHtml = spurs.map(r => {
+    const a = Math.min(r.x0, r.x1) * 100, b = Math.max(r.x0, r.x1) * 100, mid = (a + b) / 2;
+    const ends = b - a < 0.5 ? [mid] : [a, b];
+    const dark = r.value != null && SCALE.indexOf(colourFor(r.value, top)) >= 2;
+    // Keep the box inside the strip: anchor it left near the west end, right near the east end
+    const pos = mid > 85 ? 'right:0' : mid < 15 ? 'left:0' : `left:${mid}%;transform:translateX(-50%)`;
+    return `<span class="pr-spur" style="${pos};min-width:${Math.max(0, b - a)}%;background:${colourFor(r.value, top)};color:${dark ? '#fff' : '#1a1a1a'}" title="${esc(r.label)}">${esc(r.label)} · ${r.value == null ? '–' : n2(r.value)}</span>`
+      + ends.map(x => `<em class="pr-spur-stem" style="left:${x}%"></em><em class="pr-spur-ring" style="left:${x}%"></em>`).join('')
+      + (ends.length === 2 ? `<em class="pr-spur-track" style="left:${a}%;width:${b - a}%"></em>` : '');
+  }).join('');
+  return `<section class="pr-hot"><h2>Litter hotspots on Barton</h2>
+    <p>${walks} walk${walks === 1 ? '' : 's'} · ${lbKg(kg)} of litter weighed in this period (all of it is in the table below)${noWeight ? ` · ${noWeight} bag${noWeight === 1 ? '' : 's'} not weighed` : ''}</p>
+    <div class="pr-strip">
+      <div class="pr-strip-names">${BIA_CORNERS.filter(c => c.sides !== 'S').map(c => `<span${c.t > 0.97 ? ' class="flip"' : ''} style="left:${c.t * 100}%">${esc(c.name)}</span>`).join('')}</div>
+      <div class="pr-strip-rows${spurs.length ? ' has-spurs' : ''}"><b style="top:${spurs.length ? 26 : 0}px">N</b><b style="top:${spurs.length ? 50 : 24}px">S</b>
+        <div class="pr-strip-bar">${rows.filter(r => r.where === 'north side').map(r => box(r, 0)).join('')}${rows.filter(r => r.where === 'south side').map(r => box(r, 1)).join('')}${spurHtml}</div>
+      </div>
+      <div class="pr-strip-names pr-strip-names-s">${BIA_CORNERS.filter(c => c.sides === 'S').map(c => `<span style="left:${c.t * 100}%">${esc(c.name)}</span>`).join('')}</div>
+      <div class="pr-strip-foot"><span>West</span><span>N = north side · S = south side${spurs.length ? ' · box above N = side streets off Barton · thin line = that side of Barton is not walked there' : ''}</span><span>East</span></div>
+    </div>
+    <div class="pr-hot-legend">${[...SCALE.map((c, i) => [c, `${n2(top * i / SCALE.length)}–${n2(top * (i + 1) / SCALE.length)}`]), [NO_DATA, 'No data']]
+      .map(([c, t]) => `<div><i style="background:${c}"></i>${t}</div>`).join('')}</div>
+    <div class="pr-scroll"><table class="pr-table">
+      <thead><tr><th></th><th>Section</th><th>Side</th><th class="r">kg per 100 m per visit</th><th class="r">Visits</th><th class="r">Litter</th><th class="r">Length</th></tr></thead>
+      <tbody>${ordered.map(r => `<tr><td><i class="pr-dot" style="background:${colourFor(r.value, top)}"></i></td><td>${esc(r.label)}</td><td>${r.where}</td>
+        <td class="r">${r.value == null ? '–' : n2(r.value)}</td><td class="r">${r.visits || '–'}</td><td class="r">${r.visits ? lbKg(r.kg) : '–'}</td><td class="r">${r.hideLength ? "–" : `${Math.round(r.length)} m`}</td></tr>`).join('')}
+        ${extras.map(r => `<tr><td></td><td>${esc(r.label)}</td><td>${esc(r.where)}</td><td class="r">–</td><td class="r">${r.visits || '–'}</td><td class="r">${lbKg(r.kg)}</td><td class="r">–</td></tr>`).join('')}
+        <tr><td></td><td><b>Total weighed</b></td><td></td><td></td><td></td><td class="r"><b>${lbKg(kg)}</b></td><td></td></tr></tbody>
+    </table></div>
+    <p class="pr-note-small">A bag's weight is shared evenly along the stretch walked since the bag before it. A darker colour means more litter was picked up there. It describes the litter found, not the businesses on that block. "Sherman" is the walk up Sherman Ave to Pinch Bakery and Plant Shop and back, and the stretch walked on the way to the BIA. It is part of the same bags. Its length is not shown. "Not placed on a section" is a bag with no GPS point, or one logged off the route. Every row is in the total, so the total is every weighed bag.</p>
+  </section>`;
+}
+
 function openReport(mode, date, all) {
   const { html, from, to, ctx } = buildReport(mode, date, all);
   document.getElementById('print-report')?.remove();
@@ -378,7 +448,7 @@ function loadScript(src) {
 }
 
 let pdfLibs = null;
-function loadPdfLibs() {
+export function loadPdfLibs() {
   pdfLibs ||= loadScript('vendor/jspdf-4.2.1.umd.min.js')
     .then(() => loadScript('vendor/jspdf-autotable-5.0.8.min.js'))
     .then(() => ({ jsPDF: window.jspdf.jsPDF, autoTable: window.autoTable }))
@@ -388,7 +458,7 @@ function loadPdfLibs() {
 
 // Phones get the share sheet (Save to Files, Messages, Mail); desktops download.
 // Same approach as the CSV exports — Safari needs the blob URL kept alive.
-async function saveFile(filename, blob, type) {
+export async function saveFile(filename, blob, type) {
   const file = new File([blob], filename, { type });
   if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
     // Files only: a title is shared as a separate text item, and "Save to Files"
@@ -568,7 +638,10 @@ async function buildPdf(ctx) {
 
   body(root, 0);
 
-  note('Each bag is weighed on a luggage scale and logged in the field as it is filled: bag colour, weight, time spent filling it, GPS location and a hand tally of items found. Full bins are logged with GPS when found. A timestamped photo of every bag is kept on file and is available on request.');
+  // Litter hotspots for the whole period (admin copies only; BIA-safe numbers)
+  if (ctx.hot) y = drawHotspots(doc, autoTable, y + 6, ctx.hot, { title: 'Litter hotspots on Barton' });
+
+  note(METHOD_NOTE);
 
   // Page numbers
   const pages = doc.getNumberOfPages();

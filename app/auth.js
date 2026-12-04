@@ -142,7 +142,16 @@ export function getRole() {
   // app_metadata, not user_metadata: a user can change their own user_metadata,
   // but only the server can set app_metadata. The RLS policies read the same
   // field (public.app_role()), so the menus and the data always agree.
-  return user?.app_metadata?.role || 'admin';
+  // No role means no access (4 Dec 2026), the same as public.app_role().
+  return user?.app_metadata?.role || 'none';
+}
+
+// BIA logins read the bia_ views, never the raw tables (views made 3 Dec 2026:
+// BIA days only, no notes, brands, drop spots or owner names). The raw tables
+// no longer let the BIA in, so every table a BIA page reads goes through here.
+export const BIA_VIEWS = new Set(['field_logs', 'shifts', 'graffiti_log', 'graffiti_removals', 'incoming_reports']);
+export function forRole(table) {
+  return getRole() === 'bia' && BIA_VIEWS.has(table) ? `bia_${table}` : table;
 }
 
 // Returns true if the user is authenticated and session hasn't timed out

@@ -84,6 +84,24 @@ function priorityBadge(p) {
   return `<span class="badge ${map[p] || 'badge-muted'}">${esc(p || '—')}</span>`;
 }
 
+// The request asks for a few words (no rating) and for permission to share
+// them, and how the client wants to be named.
+export function testimonialMailto(email, firstName, place) {
+  const subject = 'A quick favour from Hammer Street Clean';
+  const body = [
+    `Hi${firstName ? ' ' + firstName : ''},`,
+    '',
+    `Thank you for having Hammer Street Clean look after ${place}. If you have a minute, would you write a few words about the work? A sentence or two is plenty.`,
+    '',
+    'Please also tell me if it is OK to share your words on our website or social media, and how you would like to be named: your name, your business, or no name.',
+    '',
+    'Thank you,',
+    'Haven',
+    'Hammer Street Clean',
+  ].join('\n');
+  return `mailto:${email.replace(/[\s?&#]/g, '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
+
 function openSiteModal(site, root) {
   const isNew = !site;
   const html = `
@@ -129,6 +147,7 @@ function openSiteModal(site, root) {
       <div class="form-group">
         <label>Contact Email</label>
         <input type="email" id="s-cemail" value="${esc(site?.contact_email || '')}">
+        ${!isNew ? `<button type="button" class="btn btn-secondary btn-sm" id="s-testimonial" style="margin-top:6px">✉️ Ask for a testimonial</button>` : ''}
       </div>
       <div class="form-group">
         <label>Issue Summary</label>
@@ -152,6 +171,17 @@ function openSiteModal(site, root) {
 
   openModal(html, box => {
     box.querySelector('#s-cancel').addEventListener('click', closeModal);
+
+    // Testimonial request (Haven, 3 Dec 2026): opens a filled-in email in the
+    // phone's Mail app. Haven reads it and taps Send, so it goes from Haven's
+    // own address and replies come back to Haven. Nothing sends on its own.
+    box.querySelector('#s-testimonial')?.addEventListener('click', () => {
+      const email = box.querySelector('#s-cemail').value.trim();
+      if (!email) { showToast('Add a contact email first', 'error'); return; }
+      const first = box.querySelector('#s-cname').value.trim().split(/\s+/)[0];
+      const place = box.querySelector('#s-name').value.trim() || 'your property';
+      location.href = testimonialMailto(email, first, place);
+    });
 
     box.querySelector('#s-save').addEventListener('click', async () => {
       const row = {

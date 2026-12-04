@@ -70,6 +70,14 @@ const svgPhoto = (label, bg) => 'data:image/svg+xml,' + encodeURIComponent(
   + `<text x="240" y="310" fill="#fff" font-family="sans-serif" font-size="40" text-anchor="middle">${label}</text>`
   + '<text x="240" y="360" fill="#fff" font-family="sans-serif" font-size="24" text-anchor="middle">Sample photo</text></svg>');
 
+// Sample hotspot route on public streets only: from the Barton and Sherman bin
+// west to Ferguson (north side) and back (south side). Not Haven's real route,
+// which starts at home and stays in the private routes table.
+const DEMO_ROUTE = { type: 'LineString', coordinates: [
+  [-79.83629, 43.25668], [-79.84344, 43.25851], [-79.85089, 43.26046], [-79.85820, 43.26229],
+  [-79.85820, 43.26217], [-79.85089, 43.26033], [-79.84344, 43.25839], [-79.83629, 43.25656]] };
+const DEMO_BAG_SPOTS = ['43.25852, -79.84330', '43.26046, -79.85080', '43.25840, -79.84360'];
+
 function seed() {
   const pad = n => String(n).padStart(2, '0');
   const at = (days, h = 10, m = 0) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(h, m, 0, 0); return d; };
@@ -82,7 +90,7 @@ function seed() {
     if ([0, 6].includes(at(-i).getDay())) continue;
     for (let b = 0; b < 1 + i % 3; b++) {
       field_logs.push({
-        type: 'bag_drop', logged_at: iso(-i, 9 + b, 20), date: day(-i), location: '43.25780, -79.85100',
+        type: 'bag_drop', logged_at: iso(-i, 9 + b, 20), date: day(-i), location: DEMO_BAG_SPOTS[b],
         bag_color: ['Orange', 'Yellow', 'Clear'][(i + b) % 3], bag_weight_kg: 4 + (i + b * 3) % 5, bag_minutes: 35 + (i * 7) % 30,
         item_counts: { fast_food: 6 + i % 5, drink_cups: 4 + b, clothing: i % 2, ensure_cans: i % 3, recyclables: 8, drug_pipes: i % 2, needles: i % 4 ? 0 : 1,
           brands: { fast_food: { "McDonald's": 2, 'Tim Hortons': 3, Other: 1 + i % 5 } } },
@@ -136,6 +144,7 @@ function seed() {
     // Civic numbers that do not exist on Barton, so no real business is shown
     street_survey: ['Business', 'Vacant storefront', 'Residential'].map((category, i) => ({ round: '2026-10', address_key: `${9001 + i} Barton St E`, civic: 9001 + i, unit: null, half: false, street: 'Barton St E', category, business_name: category === 'Business' ? 'Demo Shop' : null, lat: 43.2578, lng: -79.8505 + i / 1000, gps_acc: 6, outside_bia: true, logged_at: iso(-4, 11, i) })),
     street_points: [],
+    routes: [{ id: 'primary', name: 'Sample route', line: DEMO_ROUTE, length_m: 4100, notes: 'Demo only' }],
     properties: [{ address: '12 Sample St', name: 'Demo Bakery', side: 'North', status: 'active' }, { address: '34 Sample St', name: 'Example Bike Shop', side: 'South', status: 'active' }],
     branded_posts: [{ layout: 'single', tag: 'graffiti', headline: 'Sample post', subline: 'Made-up', caption_title: 'Sample', caption_line: 'Sample', image_url: postPhoto, image_key: 'sample', short_url: 'https://example.com/demo', originals: [{ slot: 'main', key: 'sample', width: 480, height: 640 }] }],
   };

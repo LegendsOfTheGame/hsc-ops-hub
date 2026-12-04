@@ -1,5 +1,6 @@
 import { select, update } from '../db.js';
-import { navigate, fmtDate, showToast, esc } from '../utils.js';
+import { navigate, fmtDate, showToast, esc, localDateStr, fullRouteDue, TURN_FULL, TURN_SHORT } from '../utils.js';
+import { pinchClosed } from '../route-math.js';
 
 const DAY_NAMES   = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const MONTH_NAMES = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -27,6 +28,7 @@ export async function renderHome(root) {
       <div id="weather-area" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
         <span class="weather-pill" style="color:var(--text-muted);font-size:13px;">Loading weather…</span>
       </div>
+      <div class="plan-area" id="plan-area"><div class="plan-note">Loading the shift plan…</div></div>
     </div>
 
     <div class="stat-grid" id="stat-grid">
@@ -66,6 +68,7 @@ export async function renderHome(root) {
   // Load data async
   loadStats(root);
   loadWeather(root);
+  loadPlan(root);
   loadBylawTodo(root);
 }
 
@@ -177,15 +180,196 @@ async function loadWeather(root) {
     const lo    = Math.round(day.temperature_2m_min[0]);
     const rain  = cur.precipitation;
 
-    const workable = wmo < 61 && temp > -5; // rough workability check
+    // The Workable badge is gone: the shift plan below gives the range instead
     area.innerHTML = `
       <span class="weather-pill">${icon} ${cond} · ${temp}°C <span style="font-size:11px;color:var(--text-muted)">(feels ${feels}°) · H:${hi}° L:${lo}°</span></span>
       ${rain > 0.5 ? `<span style="font-size:12px;color:var(--info)">🌧 ${rain.toFixed(1)}mm</span>` : ''}
-      <span class="workable-badge ${workable ? 'workable-yes' : 'workable-no'}">${workable ? '✓ Workable' : '✕ Not workable'}</span>
     `;
   } catch {
     area.innerHTML = `<span style="color:var(--text-muted);font-size:13px;">Weather unavailable</span>`;
   }
+}
+
+// ── Shift plan ────────────────────────────────────────────────────────────────
+// Reads today's daily_forecast row (weather-worker: EC hourly forecast at 05:50,
+// EC alerts and AQHI every hour at :20) and the last shifts' turnaround answers.
+// Rules from Haven, 3 Dec 2026. Only WARNINGS change the plan; watches,
+// statements and advisories are listed as notes. Gust, wind chill and rain
+// limits are not set yet, so the hourly numbers are shown but not judged.
+const SHIFT = { from: 10, to: 16 };          // ~90% of shifts start 10:00-11:00
+const LEVELS = { go: 'As planned', turn: 'Turn early', stay: 'Stay in' };
+const RAIN_RE = /rain|shower|drizzle|thunder/i;
+const SNOW_RE = /snow|flurr/i;
+const hoursMatching = (hours, re, from, to) => hours.filter(h => h.hour >= from && h.hour <= to && re.test(h.condition || ''));
+const WET_RE = /rain|shower|drizzle|wet|sleet|ice pellets|freezing/i;
+
+// Heat and cold limits (Haven, 3 Dec 2026). Ontario sets no fixed limits, so
+// these combine Ontario Ministry guidance with other provinces and Washington
+// state, as long as nothing goes against Ontario law. All use the feels-like
+// value: humidex for heat, wind chill for cold (EC hourly forecast).
+// Written for any HSC worker, not only Haven: the agreement is per worker.
+export const LIMITS = {
+  agreeHumidex:  35,   // HSC policy: signed agreement (also the Ministry hot weather plan trigger)
+  agreeWindChill: -10, // HSC policy: signed agreement
+  turnHumidex:   40,   // EC humidex advisory level; Turn early + cool-downs
+  turnTemp:      32,   // Washington high-heat procedures (90°F): 10 min cool-down / 2 h
+  stayTemp:      38,   // Washington 100°F: 15 min / 1 h; HSC stays in
+  turnWindChill: -32,  // Ontario chart: special warm-up breaks start
+  wetColdTemp:    5,   // Claude's choice: wet + this cold or colder = stay-dry note
+};
+const humidexOf   = h => (h.feels_kind === 'HUMIDEX'    && h.feels != null ? h.feels : h.temp);
+const windChillOf = h => (h.feels_kind === 'WIND CHILL' && h.feels != null ? h.feels : h.temp);
+
+export function shiftPlan({ hours = [], alerts = [], aqhi = null, fullDue = true, weekday }) {
+  let level = 'go';
+  const reasons = [];
+  let lateStart = false, heat = false, aqhiCheck = false;
+  const raise = (to, why) => {
+    if (to === 'stay' || (to === 'turn' && level === 'go')) level = to;
+    reasons.push(why);
+  };
+  const haveHours = hours.length > 0;
+
+  for (const a of alerts.filter(x => x.kind === 'warning')) {
+    const t = (a.type || '').toLowerCase();
+    const name = `${a.colour ? a.colour.toLowerCase() + ' ' : ''}${t} warning`;
+    if (t.includes('snow squall')) raise('stay', `${cap(name)}: always stay in`);
+    else if (t.includes('snowfall')) {
+      // Stay in, unless the snow starts 3 h or more after the shift ends
+      const early = haveHours ? hoursMatching(hours, SNOW_RE, 0, SHIFT.to + 2) : [1];
+      if (early.length) raise('stay', `${cap(name)}: snow before ${SHIFT.to + 3}:00`);
+      else reasons.push(`${cap(name)}: snow not forecast until ${SHIFT.to + 3}:00 or later`);
+    } else if (t.includes('rainfall')) {
+      // Stay in if rain is forecast from 2 h before the start to 2 h after the end (Haven confirmed, 3 Dec 2026)
+      const wet = haveHours ? hoursMatching(hours, RAIN_RE, SHIFT.from - 2, SHIFT.to + 2) : [1];
+      if (wet.length) raise('stay', `${cap(name)}: rain ${haveHours ? `at ${wet.map(h => h.hour).slice(0, 3).join(', ')}:00` : 'near the shift (no hourly forecast yet)'}`);
+      else reasons.push(`${cap(name)}: no rain forecast from ${SHIFT.from - 2}:00 to ${SHIFT.to + 2}:00`);
+    } else if (t.includes('heat')) { heat = true; raise('turn', `${cap(name)}: short route, maybe turn at Sanford`); }
+    else if (t.includes('fog')) { lateStart = true; reasons.push(`${cap(name)}: start when it lifts or at 12 PM`); }
+    else if (t.includes('air quality')) { aqhiCheck = true; }
+    else raise('stay', `${cap(name)}: stay in`);
+  }
+
+  // Heat and cold during the shift window, from the hourly feels-like values
+  const notes = [];
+  let agreement = null, checkIn = false;
+  const win = hours.filter(h => h.hour >= SHIFT.from && h.hour <= SHIFT.to && h.temp != null);
+  if (win.length) {
+    const maxT  = Math.max(...win.map(h => h.temp));
+    const maxHx = Math.max(...win.map(humidexOf));
+    const minWc = Math.min(...win.map(windChillOf));
+    if (maxT >= LIMITS.stayTemp) raise('stay', `Heat: ${maxT}°C in the shift window (${LIMITS.stayTemp}°C or more)`);
+    else if (maxHx >= LIMITS.turnHumidex || maxT >= LIMITS.turnTemp) {
+      heat = true; checkIn = true;
+      raise('turn', `Heat: ${maxT}°C${maxHx > maxT ? `, humidex ${maxHx}` : ''}. 10-minute cool-down in the shade every 2 hours`);
+    }
+    if (minWc <= LIMITS.turnWindChill) {
+      checkIn = true;
+      // The Ontario work/warm-up chart sets the break count by air temperature and wind
+      raise('turn', `Cold: wind chill ${minWc}. Warm-up breaks indoors, as the Ontario work/warm-up chart sets`);
+    }
+    if (maxHx >= LIMITS.agreeHumidex) {
+      agreement = `humidex ${maxHx}`;
+      notes.push('Hot weather plan: drink a cup of water every 15 to 20 minutes, rest in the shade when needed');
+    }
+    if (minWc <= LIMITS.agreeWindChill) agreement = agreement ? `${agreement} and wind chill ${minWc}` : `wind chill ${minWc}`;
+    const wetCold = win.filter(h => h.temp <= LIMITS.wetColdTemp && WET_RE.test(h.condition || ''));
+    if (wetCold.length) {
+      checkIn = true;
+      notes.push(`Wet and cold at ${wetCold.map(h => h.hour).slice(0, 3).join(', ')}:00: carry dry socks and gloves, change them when wet`);
+    }
+    if (agreement) checkIn = true;
+  }
+  if (level === 'stay') notes.length = 0; // no shift: the shift notes do not apply
+  else if (checkIn) notes.push('Working alone: check in by phone during the shift');
+
+  // AQHI 7+ (now or today's forecast) = case by case, with or without a warning
+  const aqMax = Math.max(aqhi?.current?.value ?? 0, aqhi?.forecast?.[0]?.value ?? 0);
+  if (aqMax >= 7) raise('turn', `AQHI ${aqMax >= 10 ? '10 or more' : aqMax}: decide case by case`);
+  else if (aqhiCheck) reasons.push(`Air quality warning: AQHI ${aqMax || 'not read'} (under 7, fine)`);
+
+  for (const a of alerts.filter(x => x.kind !== 'warning')) {
+    reasons.push(`${cap(`${a.colour ? a.colour.toLowerCase() + ' ' : ''}${(a.type || '').toLowerCase()} ${a.kind}`)} (no change)`);
+  }
+
+  let route;
+  if (level === 'stay') route = null;
+  else if (heat) route = { name: 'Short route', at: TURN_SHORT, note: 'Heat: maybe turn at Sanford' };
+  else if (level === 'turn') route = { name: 'Turn early', at: 'the next safe crossing', note: null };
+  else if (fullDue) route = { name: 'Full route due', at: TURN_FULL, note: 'No full route in the last 6 days' };
+  else route = { name: 'Short route', at: TURN_SHORT, note: 'Full route done in the last 6 days' };
+
+  const pinch = !pinchClosed(weekday); // no Pinch trip on Monday (Tuesdays are still walked)
+  return { level, label: LEVELS[level], reasons, route, pinch, lateStart, agreement: level === 'stay' ? null : agreement, notes };
+}
+
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+
+// Official AQHI scale colours (1-3 blue, 4-6 yellow/orange, 7-10 red, 10+ dark red)
+const AQHI_BG = ['#00ccff','#00ccff','#0099cc','#006699','#ffff00','#ffcc00','#ff9933','#ff6666','#ff0000','#cc0000','#990000','#660000'];
+function aqhiTile(label, r) {
+  if (!r || r.value == null) return `<div class="aqhi-tile" style="border:1px solid var(--border);color:var(--text-muted)">${esc(label)}<b>—</b>not out</div>`;
+  const v = r.value_text ? 11 : Math.min(r.value, 10); // "10+" = value 10 + value_text
+  const dark = v >= 4 && v <= 6;
+  const risk = (r.risk || '').replace(/ Risk$/i, '');
+  return `<div class="aqhi-tile" style="background:${AQHI_BG[v]};color:${dark ? '#1a1a2e' : '#fff'}">${esc(label)}<b>${esc(r.value_text || String(r.value))}</b>${esc(risk)}</div>`;
+}
+
+function slotLine(h) {
+  if (!h) return '';
+  const t = h.hour === 12 ? '12 PM' : h.hour > 12 ? `${h.hour - 12} PM` : `${h.hour} AM`;
+  const parts = [`${h.temp}°C`];
+  if (h.feels != null && h.feels !== h.temp) parts.push(`feels ${h.feels}°`);
+  if (h.pop) parts.push(`${h.pop}% precip.`);
+  if (h.wind != null) parts.push(`wind ${h.wind} km/h${h.gust ? `, gusts ${h.gust}` : ''}`);
+  return `${t}: ${esc(h.condition || '')}${h.condition ? ', ' : ''}${parts.join(', ')}`;
+}
+
+async function loadPlan(root) {
+  const el = root.querySelector('#plan-area');
+  if (!el) return;
+  const today = localDateStr();
+  const [fc, sh] = await Promise.all([
+    select('daily_forecast', { filter: { date: today } }),
+    select('shifts', { order: 'date', ascending: false, limit: 30 }),
+  ]);
+  if (fc.error || sh.error) {
+    el.innerHTML = '<div class="plan-note" style="color:var(--warning)">⚠ Could not load the shift plan. Check the connection.</div>';
+    return;
+  }
+  const row = (fc.data || [])[0] || {};
+  // Before 06:00 only: the 20:00 prediction (EC forecast as at 20:00) stands in
+  // until the 05:50 EC hours arrive
+  const usePrediction = !row.hours?.length && new Date().getHours() < 6 && row.prediction?.hours?.length > 0;
+  const hours = usePrediction ? row.prediction.hours : (row.hours || []);
+  const plan = shiftPlan({
+    hours, alerts: row.alerts || [], aqhi: row.aqhi,
+    fullDue: fullRouteDue(sh.data || [], today), weekday: new Date().getDay(),
+  });
+  const onCls = { go: 'on-go', turn: 'on-turn', stay: 'on-stay' }[plan.level];
+  const step = k => `<span class="${plan.level === k ? onCls : ''}">${LEVELS[k]}</span>`;
+  const slots = [12, 16].map(n => hours.find(h => h.hour === n)).filter(Boolean);
+  const aq = row.aqhi;
+  const at = aq?.current?.at ? new Date(aq.current.at).toLocaleTimeString('en-CA', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+  const fcLabel = p => (p || '').replace(/^(\w{3})\w*day Night$/, '$1 night');
+
+  el.innerHTML = `
+    ${usePrediction ? '<div class="plan-note" style="color:var(--warning)">Prediction only: the EC forecast as it was at 20:00 last night. The 05:50 EC forecast replaces it.</div>' : ''}
+    <div class="plan-range">${step('stay')}${step('turn')}${step('go')}</div>
+    ${plan.route ? `<div class="plan-route"><b>${esc(plan.route.name)}</b> · turn around at ${esc(plan.route.at)}</div>` : '<div class="plan-route"><b>No shift today</b></div>'}
+    ${plan.lateStart ? '<div class="plan-note" style="color:var(--warning)">Late start: fog</div>' : ''}
+    ${plan.agreement ? `<div class="plan-agree">✍ Signed agreement needed before the shift (${esc(plan.agreement)})</div>` : ''}
+    ${plan.notes.map(n => `<div class="plan-note" style="color:var(--text-primary)">• ${esc(n)}</div>`).join('')}
+    <div class="plan-note">${[plan.route?.note, plan.route ? `Pinch trip: ${plan.pinch ? 'yes' : 'no'}` : null].filter(Boolean).map(esc).join('. ')}</div>
+    ${plan.reasons.length ? plan.reasons.map(r => `<div class="plan-note">${esc(r)}</div>`).join('') : `<div class="plan-note">${row.date ? 'No EC alerts.' : 'Alerts not read yet today.'}</div>`}
+    ${slots.length ? slots.map(h => `<div class="plan-note">${slotLine(h)}</div>`).join('') : `<div class="plan-note" style="color:var(--text-muted)">The EC hourly forecast for today is not in yet (it is written at 05:50).</div>`}
+    <div class="plan-label">Air quality · ${esc(aq?.station || 'Hamilton Downtown')}</div>
+    <div class="aqhi-tiles">
+      ${aqhiTile(at ? `Now (${at})` : 'Now', aq?.current)}
+      ${[0, 1, 2].map(i => aqhiTile(fcLabel(aq?.forecast?.[i]?.period) || '—', aq?.forecast?.[i])).join('')}
+    </div>
+    <div class="plan-note" style="font-size:11px;color:var(--text-muted);margin-top:6px">Forecast maximums. Source: Air Quality Ontario. App only, not for posts.</div>
+  `;
 }
 
 function wmoIcon(code) {
