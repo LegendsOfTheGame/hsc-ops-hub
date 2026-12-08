@@ -106,6 +106,23 @@ export function toggleBreak() {
   return true;
 }
 
+// Logging an item proves the break is over (Haven, 8 Dec 2026): a screen left
+// on in a pocket tapped Break on 7 Dec and the bag timers lost ~1 h 40 min.
+// So a tally tap during a break ends it, backdated 90 s, because picking the
+// item up came before the tap. A break shorter than 90 s is dropped entirely.
+// Returns true if a break was ended.
+export const ITEM_ENDS_BREAK_REWIND_MS = 90_000;
+export function endBreakForItem() {
+  const p = getPunch();
+  const last = p?.breaks?.[p.breaks.length - 1];
+  if (!last || last.end) return false;
+  const end = Date.now() - ITEM_ENDS_BREAK_REWIND_MS;
+  if (end <= new Date(last.start).getTime()) p.breaks.pop();
+  else last.end = new Date(end).toISOString();
+  savePunch(p);
+  return true;
+}
+
 // Break milliseconds between fromIso and toMs (an open break counts up to toMs)
 export function breakMsSince(fromIso, toMs = Date.now()) {
   const from = new Date(fromIso).getTime();

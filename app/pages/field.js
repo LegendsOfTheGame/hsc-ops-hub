@@ -3,7 +3,7 @@ import { showToast, openModal, closeModal, getGPS, coordsStr, initChips, chipVal
 import { enqueue, flushOutbox, outboxItems } from '../outbox.js';
 import { ALECTRA_OWNER, ASSET_RE, nearestAddress } from '../alectra.js';
 import { getRole } from '../auth.js';
-import { tagClient, getPunch, onBreak, toggleBreak, workMsSince } from '../shift-client.js';
+import { tagClient, getPunch, onBreak, toggleBreak, endBreakForItem, workMsSince } from '../shift-client.js';
 import { sideChecksOn, enableSideChecks, askSide, testSideCheck } from '../side-check.js';
 import { tallyTick, binsForSide } from '../side-track.js';
 
@@ -150,6 +150,11 @@ function autoPickBin(near, acc) {
 }
 
 function addTap(key, brand = null) {
+  // A tally tap during a break ends the break, 90 s back (shift-client.js)
+  if (endBreakForItem()) {
+    window.dispatchEvent(new Event('hsc:break')); // sidebar shift timer drops "on break"
+    showToast('Break ended — you logged an item. Bag timer running from 90 s ago', 'info', 5000);
+  }
   const bag = getCurrentBag();
   if (!bag.start) bag.start = new Date().toISOString(); // first pickup starts the bag
   bag.counts[key] = (bag.counts[key] || 0) + 1;
@@ -459,6 +464,9 @@ function mountCurrentBag(root) {
   }
 
   breakBtn.addEventListener('click', () => {
+    // Starting a break asks first (Haven, 8 Dec 2026): a pocket tap started one
+    // on 7 Dec. Same iOS pop-up as Cancel Bag. Ending a break needs no question.
+    if (getPunch() && !onBreak() && !confirm('Start a break? The bag timer stops until you tap End Break or tally an item.')) return;
     const now = toggleBreak();
     if (now === null) { showToast('No shift open', 'error'); return; }
     window.dispatchEvent(new Event('hsc:break')); // sidebar shift timer shows "on break"
