@@ -7,7 +7,7 @@ import { renderHome, shiftPlan } from './pages/home.js';
 import { askAgreement }    from './agreement.js';
 import { startSideCheck, stopSideCheck, listenForSideChecks } from './side-check.js';
 import { startSideTracking } from './side-track.js';
-import { renderField }     from './pages/field.js';
+import { renderField, startBagWithShift } from './pages/field.js';
 import { renderGraffiti }  from './pages/graffiti.js';
 import { renderSites }     from './pages/sites.js';
 import { renderOutreach }  from './pages/outreach.js';
@@ -402,6 +402,7 @@ function initPunchClock() {
         ...(onBarton ? { check: true } : {}), // Barton shifts get the side check notifications
       };
       localStorage.setItem(PUNCH_KEY, JSON.stringify(newPunch));
+      startBagWithShift(newPunch.start); // the first bag starts with the shift
       if (onBarton) startSideCheck(newPunch);
       showToast(`Shift started: ${client.name}${start ? ` at ${start.label}` : ''}`);
     } else {

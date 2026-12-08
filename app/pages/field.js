@@ -114,6 +114,14 @@ function startNewBag() {
   saveCurrentBag({ start: new Date().toISOString(), counts: {}, brands: {}, log: [] });
 }
 
+// Start Shift starts the first bag (Haven, 8 Dec 2026: "I always start the
+// first bag immediately"). The bag timer starts at the shift start. A bag that
+// already has items tallied today is kept, so no tally is lost.
+export function startBagWithShift(startIso) {
+  if (countItems(getCurrentBag().counts)) return;
+  saveCurrentBag({ start: startIso, counts: {}, brands: {}, log: [] });
+}
+
 // Bag Drop form draft (4 Dec 2026). iOS can throw the page out of memory
 // (often when the camera opens) and reload it. The tally lives in BAG_KEY and
 // survived, but the typed weight did not: bags 280 and 281 saved with no
