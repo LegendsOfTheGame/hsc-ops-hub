@@ -404,6 +404,11 @@ alter table field_logs add column if not exists reported_at  timestamptz; -- whe
 alter table field_logs add column if not exists device_location text;  -- phone fix, '43.26139, -79.85502 (±9 m)'
 alter table field_logs add column if not exists photo_location  jsonb; -- per photo, same order as image_urls: { lat, lng, taken } or null
 
+-- Migration 2026-12-10 — several after photos per removal (v2.35.0). Applied by
+-- Haven's approval as graffiti_removals_after_photos. after_photo stays the
+-- first one, because the daily_post_facts view reads it.
+alter table if exists graffiti_removals add column if not exists after_photos jsonb; -- up to 4 photo URLs, in the order picked
+
 alter table branded_posts enable row level security;
 do $$ begin
   create policy "Authenticated users only" on branded_posts

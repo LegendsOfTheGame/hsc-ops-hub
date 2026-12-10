@@ -129,7 +129,8 @@ const HANDLERS = {
     return '';
   },
   async removal(item) {
-    const row = { ...item.data.row, after_photo: item.urls[0] };
+    // after_photo stays the first one: the daily_post_facts view reads it
+    const row = { ...item.data.row, after_photo: item.urls[0], after_photos: item.urls };
     if (!item.data.rowSaved) {
       if (!(await sameRow('graffiti_removals', 'created_at', row.created_at))) {
         const { error } = await insert('graffiti_removals', row);

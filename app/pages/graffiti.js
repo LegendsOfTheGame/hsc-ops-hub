@@ -16,6 +16,9 @@ let removalsBySpot = new Map(); // graffiti_log id → its removals, newest firs
 const thumb = (url, label) => `<a href="${safeUrl(url)}" target="_blank" rel="noopener" style="display:inline-block;text-align:center;font-size:10px;color:var(--text-muted)">
   <img src="${safeUrl(url)}" style="width:48px;height:48px;object-fit:cover;border-radius:4px;border:1px solid var(--border);display:block">${label}</a>`;
 
+// Every after photo of one removal; rows from before v2.35.0 have only after_photo
+const afterPhotos = r => r?.after_photos?.length ? r.after_photos : r?.after_photo ? [r.after_photo] : [];
+
 export async function renderGraffiti(root, openId = null) {
   root.innerHTML = `
     <div class="page-title">Graffiti Log</div>
@@ -189,8 +192,8 @@ function renderTable(root) {
           ? `${esc(r._near)}<div style="font-size:11px;color:var(--text-muted)">${withMap(r.location)}</div>`
           : r.location ? withMap(r.location) : '—'}</td>
         <td style="white-space:nowrap">${(() => {
-          const after = removalsBySpot.get(r.id)?.find(x => x.after_photo)?.after_photo;
-          const parts = [r.image_link ? thumb(r.image_link, 'Before') : '', after ? thumb(after, 'After') : ''].filter(Boolean);
+          const after = afterPhotos(removalsBySpot.get(r.id)?.find(x => x.after_photo));
+          const parts = [r.image_link ? thumb(r.image_link, 'Before') : '', ...after.map((u, i) => thumb(u, after.length > 1 ? `After ${i + 1}` : 'After'))].filter(Boolean);
           return parts.length ? `<div style="display:flex;gap:4px">${parts.join('')}</div>` : '<span style="color:var(--text-muted);font-size:12px">—</span>';
         })()}</td>
         <td>${statusBadge(r.status)}${(() => {
@@ -236,7 +239,7 @@ function renderRemovals(root) {
       <td>${esc(r.property)}</td>
       <td>${esc(r.method)}</td>
       <td>${r.minutes ?? '—'}</td>
-      <td>${r.after_photo ? thumb(r.after_photo, '') : '—'}</td>
+      <td>${afterPhotos(r).length ? `<div style="display:flex;gap:4px">${afterPhotos(r).map(u => thumb(u, '')).join('')}</div>` : '—'}</td>
       <td style="font-size:12px">${r.graffiti_id ? esc(spotName(r.graffiti_id)) : '<span style="color:var(--text-muted)">Not logged</span>'}</td>
       <td style="font-size:12px;color:var(--text-muted)">${esc(r.notes || '—')}</td>
     </tr>`).join('')}</tbody>

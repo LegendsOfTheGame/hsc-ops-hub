@@ -976,13 +976,15 @@ function placeLine(o) {
 // channel (Buffer's advice after Meta's same-time suspensions, Nov 2026).
 
 // tags: HSC hashtag rule — at most 5 on Instagram and Facebook, 1 on Threads
+// images: most slides a channel gets, same as the worker
 const QUEUE_CHANNELS = {
-  instagram: { name: 'Instagram', limit: 2200, tags: 5 },
-  facebook:  { name: 'Facebook',  limit: 63206, tags: 5 },
-  threads:   { name: 'Threads',   limit: 500, tags: 1 },
-  twitter:   { name: 'X',         limit: 280, tags: Infinity },
-  bluesky:   { name: 'Bluesky',   limit: 300, tags: Infinity },
+  instagram: { name: 'Instagram', limit: 2200, tags: 5, images: 10 },
+  facebook:  { name: 'Facebook',  limit: 63206, tags: 5, images: 10 },
+  threads:   { name: 'Threads',   limit: 500, tags: 1, images: 10 },
+  twitter:   { name: 'X',         limit: 280, tags: Infinity, images: 4 },
+  bluesky:   { name: 'Bluesky',   limit: 300, tags: Infinity, images: 4 },
 };
+const MAX_SLIDES = 10;
 
 // Same as the worker: Threads keeps its first hashtag only
 const HASHTAG_RE = /(^|\s)#[\p{L}_][\p{L}\p{N}_]*/gu;
@@ -1029,7 +1031,9 @@ function queueForm() {
     </div>`;
 }
 
-function wireQueue(el, r) {
+// slides: 1 saved post, or 2 to 10 for a carousel. Read on every use, because
+// the carousel editor changes the array. Returns the caption / slide re-count.
+function wireQueue(el, slides) {
   const q = name => el.querySelector(`[data-q="${name}"]`);
   const picked = () => [...el.querySelectorAll('[data-ch]:checked')].map(b => b.dataset.ch);
   function textFor(ch, caption, short) {
@@ -1050,10 +1054,20 @@ function wireQueue(el, r) {
       const tagNote = c.tags === Infinity ? '' : `, ${tags}/${c.tags} #`;
       return `<span class="${bad ? 'bp-over' : ''}">${c.name} ${n}/${c.limit}${tagNote}</span>`;
     }).join(' · ') + (picked().includes('threads') ? '<br>Threads keeps the first hashtag only.' : '');
+    const cut = picked().map(ch => QUEUE_CHANNELS[ch]).filter(c => slides.length > c.images);
+    if (cut.length) q('count').innerHTML += `<br><strong>${cut.map(c => c.name).join(' and ')} will get slides 1 to ${cut[0].images} only.</strong>`;
     return over;
   }
   el.querySelectorAll('[data-q="caption"], [data-q="short"], [data-ch]').forEach(i => i.addEventListener('input', count));
   count();
+
+  // A carousel sends only image_urls, so a worker without carousel support
+  // refuses it instead of posting the first slide alone
+  const imageField = () => slides.length > 1 ? { image_urls: slides.map(r => r.image_url) } : { image_url: slides[0].image_url };
+  const TEXT_FIELDS = ['headline', 'subline', 'caption_title', 'caption_line', 'body', 'label'];
+  const postText = () => slides.length > 1
+    ? { body: slides.map((r, i) => `Slide ${i + 1}: ${TEXT_FIELDS.map(f => r[f]).filter(Boolean).join(' / ').slice(0, 130)}`).join('\n') }
+    : Object.fromEntries(TEXT_FIELDS.map(f => [f, slides[0][f]]));
 
   // An AI model (OpenRouter, via the upload worker) looks at the saved image and writes both captions; always edit before sending
   q('draft').addEventListener('click', async () => {
@@ -1066,8 +1080,7 @@ function wireQueue(el, r) {
         method: 'POST',
         headers: { Authorization: `Bearer ${await getFreshToken()}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          image_url: r.image_url, headline: r.headline, subline: r.subline, caption_title: r.caption_title,
-          caption_line: r.caption_line, body: r.body, label: r.label, hint: q('hint').value, model: q('model').value,
+          ...imageField(), ...postText(), hint: q('hint').value, model: q('model').value,
         }),
       });
       const j = await res.json().catch(() => ({}));
@@ -1094,7 +1107,7 @@ function wireQueue(el, r) {
     const due = q('due').value ? new Date(q('due').value).toISOString() : null;
     const names = channels.map(ch => QUEUE_CHANNELS[ch].name).join(', ');
     const fmt = iso => new Date(iso).toLocaleString('en-CA', { timeZone: 'America/Toronto', dateStyle: 'medium', timeStyle: 'short' });
-    const ask = `Send this post to ${names} for about ${due ? fmt(due) : 'the next queue slot'}? `
+    const ask = `Send this ${slides.length > 1 ? `${slides.length}-image carousel` : 'post'} to ${names} for about ${due ? fmt(due) : 'the next queue slot'}? `
       + 'Each channel gets its own time, up to 30 min earlier or later.';
     if (!confirm(ask)) return;
 
@@ -1105,7 +1118,7 @@ function wireQueue(el, r) {
       const res = await fetch(`${UPLOAD_WORKER_URL}/queue`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${await getFreshToken()}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image_url: r.image_url, caption, caption_short: q('short').value.trim(), channels, due_at: due }),
+        body: JSON.stringify({ ...imageField(), caption, caption_short: q('short').value.trim(), channels, due_at: due }),
       });
       const j = await res.json().catch(() => ({}));
       if (!j.results) throw new Error(j.error || `queue failed (${res.status})`);
@@ -1118,6 +1131,7 @@ function wireQueue(el, r) {
       btn.disabled = false;
     }
   });
+  return count;
 }
 
 async function renderSaved(el) {
@@ -1126,13 +1140,92 @@ async function renderSaved(el) {
   if (error) { el.innerHTML = '<div class="bp-status bad">Could not load the library.</div>'; return; }
   if (!data.length) { el.innerHTML = '<div class="bp-hint">No saved posts yet. Each Save / Share adds one here.</div>'; return; }
 
-  el.innerHTML = `<div class="bp-grid">${data.map((r, i) => `
+  el.innerHTML = `
+    <div class="bp-pickbar">
+      <button class="btn btn-secondary btn-sm" id="bp-pick" type="button">Select for a carousel</button>
+      <button class="btn btn-primary btn-sm" id="bp-make" type="button" hidden></button>
+      <span class="bp-meta" id="bp-pick-note"></span>
+    </div>
+    <div class="bp-grid">${data.map((r, i) => `
     <button class="bp-thumb" data-i="${i}" type="button" title="${esc(r.headline || LAYOUTS[r.layout])}">
-      <img src="${safeUrl(r.image_url)}" loading="lazy" alt="">
+      <img src="${safeUrl(r.image_url)}" loading="lazy" alt="${esc(r.headline || LAYOUTS[r.layout])}">
     </button>`).join('')}</div>
     <div id="bp-detail"></div>`;
 
-  el.querySelectorAll('.bp-thumb').forEach(b => b.addEventListener('click', () => showDetail(el.querySelector('#bp-detail'), data[b.dataset.i])));
+  const detail = el.querySelector('#bp-detail');
+  const pickBtn = el.querySelector('#bp-pick'), makeBtn = el.querySelector('#bp-make'), note = el.querySelector('#bp-pick-note');
+  const thumbs = [...el.querySelectorAll('.bp-thumb')];
+  let picking = false;
+  let order = []; // indexes into data, in the order tapped = slide order
+
+  function drawPick() {
+    pickBtn.textContent = picking ? 'Cancel' : 'Select for a carousel';
+    pickBtn.parentElement.classList.toggle('on', picking);
+    makeBtn.hidden = !picking;
+    makeBtn.disabled = order.length < 2;
+    makeBtn.textContent = `Make carousel (${order.length})`;
+    note.textContent = picking ? `Tap 2 to ${MAX_SLIDES} posts in slide order.` : '';
+    thumbs.forEach((b, i) => {
+      const n = order.indexOf(i);
+      b.classList.toggle('picked', n >= 0);
+      if (n >= 0) b.dataset.n = n + 1; else delete b.dataset.n;
+      if (picking) b.setAttribute('aria-pressed', String(n >= 0)); else b.removeAttribute('aria-pressed');
+    });
+  }
+
+  pickBtn.addEventListener('click', () => { picking = !picking; order = []; drawPick(); });
+  makeBtn.addEventListener('click', () => {
+    const slides = order.map(i => data[i]);
+    picking = false; order = []; drawPick();
+    showCarousel(detail, slides);
+  });
+  thumbs.forEach((b, i) => b.addEventListener('click', () => {
+    if (!picking) { showDetail(detail, data[i]); return; }
+    if (order.includes(i)) order = order.filter(x => x !== i);
+    else if (order.length < MAX_SLIDES) order.push(i);
+    else { note.textContent = `A carousel holds at most ${MAX_SLIDES} images.`; return; }
+    drawPick();
+  }));
+}
+
+// Several saved posts sent as one. The slides array is shared with the queue
+// form, so moving or removing a slide keeps the caption already written.
+function showCarousel(el, slides) {
+  el.innerHTML = `
+    <div class="card bp-detail">
+      <div class="card-title">Carousel</div>
+      <div class="bp-meta" id="bp-slide-note"></div>
+      <div class="bp-slides" id="bp-slides"></div>
+      ${queueForm()}
+    </div>`;
+  const recount = wireQueue(el, slides);
+  const strip = el.querySelector('#bp-slides');
+
+  function drawSlides() {
+    const last = slides.length - 1;
+    el.querySelector('#bp-slide-note').textContent = `${slides.length} slides. The first one shows in the feed.`;
+    strip.innerHTML = slides.map((r, i) => `
+      <div class="bp-slide">
+        <img src="${safeUrl(r.image_url)}" alt="Slide ${i + 1}: ${esc(r.headline || LAYOUTS[r.layout])}">
+        <div class="bp-slide-n">${i + 1}</div>
+        <div class="bp-slide-btns">
+          <button class="btn btn-secondary btn-sm" data-move="-1" data-i="${i}" type="button" aria-label="Move slide ${i + 1} earlier" ${i === 0 ? 'disabled' : ''}>←</button>
+          <button class="btn btn-secondary btn-sm" data-drop data-i="${i}" type="button" aria-label="Remove slide ${i + 1}" ${slides.length <= 2 ? 'disabled' : ''}>✕</button>
+          <button class="btn btn-secondary btn-sm" data-move="1" data-i="${i}" type="button" aria-label="Move slide ${i + 1} later" ${i === last ? 'disabled' : ''}>→</button>
+        </div>
+      </div>`).join('');
+  }
+  strip.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-i]');
+    if (!btn) return;
+    const i = Number(btn.dataset.i);
+    if ('drop' in btn.dataset) slides.splice(i, 1);
+    else slides.splice(i + Number(btn.dataset.move), 0, slides.splice(i, 1)[0]);
+    drawSlides();
+    recount();
+  });
+  drawSlides();
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function showDetail(el, r) {
@@ -1173,7 +1266,7 @@ function showDetail(el, r) {
   };
   el.querySelectorAll('.bp-link').forEach(inp => inp.addEventListener('focus', () => inp.select()));
   el.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', () => copy(btn.dataset.copy, btn)));
-  wireQueue(el, r);
+  wireQueue(el, [r]);
 
   // Share link: anyone can open it for 7 days, no sign-in (for City / client reports)
   el.querySelectorAll('[data-share]').forEach(btn => btn.addEventListener('click', async () => {

@@ -1384,6 +1384,7 @@ async function openGraffitiModal(root) {
 // many removals, how many businesses) are counted from this table.
 
 export const REMOVAL_METHODS = ['Wipes', 'Gobbler', 'Paint-over'];
+const R_MAX_PHOTOS = 4;
 const OPEN_SPOT = s => !['HSC Cleaned', 'Complete', 'Resolved by Business'].includes(s.status);
 
 function parseLatLng(s) {
@@ -1534,11 +1535,11 @@ async function openRemovalModal(root) {
         </div>
       </div>
       <div class="form-group">
-        <label>After photo</label>
-        <div style="display:flex;align-items:center;gap:10px;margin-top:4px">
-          <label for="r-photo-input" class="btn btn-secondary btn-sm" style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;margin:0">📷 Add Photo</label>
-          <input type="file" id="r-photo-input" accept="image/*" capture="environment" style="display:none">
-          <div id="r-photo-thumb"></div>
+        <label>After photos <span style="font-weight:400;font-size:11px">(1 required, up to ${R_MAX_PHOTOS})</span></label>
+        <div style="display:flex;align-items:center;gap:10px;margin-top:4px;flex-wrap:wrap">
+          <label for="r-photo-input" id="r-photo-add" class="btn btn-secondary btn-sm" style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;margin:0">📷 Add Photos</label>
+          <input type="file" id="r-photo-input" accept="image/*" multiple style="display:none">
+          <div id="r-photo-thumbs" style="display:flex;gap:10px;flex-wrap:wrap"></div>
         </div>
       </div>
       <div class="form-group">
@@ -1586,17 +1587,40 @@ async function openRemovalModal(root) {
       }
     });
 
-    let photo = null; // base64 JPEG
+    // After photos: base64 JPEGs in the order picked. No `capture` on the input,
+    // so the phone offers the library too and several can be picked at once.
+    const photos = [];
+    let reading = false; // true while picked photos are still being shrunk
     const photoInput = box.querySelector('#r-photo-input');
+    const thumbs = box.querySelector('#r-photo-thumbs');
+    const drawThumbs = () => {
+      thumbs.innerHTML = photos.map((b64, i) => `
+        <div style="position:relative;width:64px;height:64px;flex-shrink:0">
+          <img src="data:image/jpeg;base64,${b64}" alt="After photo ${i + 1}" style="width:64px;height:64px;object-fit:cover;border-radius:6px;border:1px solid var(--border)">
+          <button data-i="${i}" type="button" aria-label="Remove photo ${i + 1}" style="position:absolute;top:-8px;right:-8px;background:var(--danger);border:none;color:#fff;width:24px;height:24px;border-radius:50%;cursor:pointer;font-size:12px;display:flex;align-items:center;justify-content:center;padding:0">✕</button>
+        </div>`).join('');
+      box.querySelector('#r-photo-add').style.display = photos.length >= R_MAX_PHOTOS ? 'none' : 'inline-flex';
+    };
+    thumbs.addEventListener('click', e => {
+      const btn = e.target.closest('button[data-i]');
+      if (!btn || reading) return;
+      photos.splice(Number(btn.dataset.i), 1);
+      drawThumbs();
+    });
     photoInput.addEventListener('change', async () => {
-      const file = photoInput.files[0];
+      const files = [...photoInput.files];
       photoInput.value = '';
-      if (!file) return;
-      try {
-        photo = (await shrinkPhoto(file)).split(',')[1];
-        box.querySelector('#r-photo-thumb').innerHTML =
-          `<img src="data:image/jpeg;base64,${photo}" style="width:64px;height:64px;object-fit:cover;border-radius:6px;border:1px solid var(--border)">`;
-      } catch { showToast('Could not read that photo — try again', 'error'); }
+      if (!files.length || reading) return;
+      reading = true;
+      const room = R_MAX_PHOTOS - photos.length;
+      let failed = 0;
+      for (const file of files.slice(0, room)) {
+        try { photos.push((await shrinkPhoto(file)).split(',')[1]); drawThumbs(); }
+        catch { failed++; }
+      }
+      reading = false;
+      if (failed) showToast(`Could not read ${failed} photo${failed === 1 ? '' : 's'} — try again`, 'error');
+      else if (files.length > room) showToast(`Up to ${R_MAX_PHOTOS} photos: kept the first ${room} you picked`, 'error');
     });
 
     box.querySelector('#r-submit').addEventListener('click', async () => {
@@ -1609,7 +1633,8 @@ async function openRemovalModal(root) {
       if (!date) { showToast('Pick the date cleaned', 'error'); return; }
       if (!property) { showToast('Name the business or property', 'error'); return; }
       if (!method) { showToast('Pick the method', 'error'); return; }
-      if (!photo) { showToast('Add the after photo', 'error'); return; }
+      if (reading) { showToast('Still reading the photos — try again in a moment', 'error'); return; }
+      if (!photos.length) { showToast('Add an after photo', 'error'); return; }
       if (!claimLog('removal')) { showToast('A removal was logged under 30 seconds ago — not saved twice', 'error'); return; }
       btn.disabled = true;
 
@@ -1619,7 +1644,7 @@ async function openRemovalModal(root) {
         property,
         method,
         minutes,
-        // after_photo is filled in by the outbox once the photo uploads.
+        // after_photo and after_photos are filled in by the outbox once the photos upload.
         // created_at is set here, not by Supabase, so a retry can find a row
         // the first try already saved and not save it twice.
         created_at: new Date().toISOString(),
@@ -1627,7 +1652,7 @@ async function openRemovalModal(root) {
         notes: box.querySelector('#r-notes').value.trim() || null,
       };
       try {
-        await enqueue('removal', { row }, [photo]);
+        await enqueue('removal', { row }, [...photos]);
       } catch {
         releaseLog('removal');
         showToast('Could not keep the removal on this phone — try again', 'error');

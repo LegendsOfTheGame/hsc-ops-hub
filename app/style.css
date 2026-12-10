@@ -1091,6 +1091,18 @@ body.printing { overflow: hidden; }
 .bp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin-bottom: 16px; }
 .bp-thumb { padding: 0; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--bg-input); cursor: pointer; aspect-ratio: 3 / 4; }
 .bp-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.bp-pickbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; padding: 6px 0; }
+.bp-pickbar.on { position: sticky; top: 0; z-index: 2; background: var(--bg-primary); } /* in reach while scrolling the library */
+.bp-pickbar [hidden] { display: none; }
+.bp-thumb { position: relative; }
+.bp-thumb.picked { outline: 3px solid var(--accent); outline-offset: -3px; }
+.bp-thumb.picked::after { content: attr(data-n); position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: #0d1b2a; font-weight: 700; font-size: 15px; display: flex; align-items: center; justify-content: center; }
+.bp-slides { display: flex; gap: 10px; overflow-x: auto; padding: 10px 0; }
+.bp-slide { position: relative; flex: 0 0 150px; }
+.bp-slide img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); display: block; }
+.bp-slide-n { position: absolute; top: 6px; left: 6px; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #0d1b2a; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+.bp-slide-btns { display: flex; gap: 4px; margin-top: 6px; }
+.bp-slide-btns .btn { flex: 1; justify-content: center; padding-left: 0; padding-right: 0; }
 .bp-detail-main { display: grid; grid-template-columns: minmax(200px, 360px) 1fr; gap: 16px; align-items: start; }
 .bp-detail-main > img { width: 100%; border-radius: 6px; border: 1px solid var(--border); }
 .bp-orig { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 12px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
