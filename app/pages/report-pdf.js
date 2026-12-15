@@ -7,7 +7,7 @@
 // only at day level, so no row appears twice.
 import { select } from '../db.js';
 import { localDateStr, showToast, isBiaDay } from '../utils.js';
-import { bagFactor, LITTER_ITEMS, countItems, itemCount, brandCount } from './field.js';
+import { bagFactor, LITTER_ITEMS, countItems, itemCount, brandCount, estimatedIn, aboutN } from './field.js';
 import { getRole, forRole } from '../auth.js';
 import { biaHotspots, colourFor, SCALE, NO_DATA, BIA_CORNERS } from '../hotspot-data.js';
 import { drawHotspots } from './hotspots-pdf.js';
@@ -147,6 +147,7 @@ function summarize(bags) {
   const items = LITTER_ITEMS.map(i => ({
     ...i,
     total: bags.reduce((s, r) => s + itemCount(r.item_counts, i), 0),
+    about: estimatedIn(bags, i), // shown as "about N"
     // Brand split: admin copies only (Haven, 3 Dec 2026). Other logins get the item's hint instead.
     byBrand: getRole() !== 'admin' ? [] : (i.brands || []).map(b => ({ ...b, total: bags.reduce((s, r) => s + brandCount(r.item_counts, i, b.name), 0) })),
   }));
@@ -201,6 +202,8 @@ function periodData(kind, from, to, all) {
 
 const hasData   = d => d.bags.length || d.bins.length || d.supplies.length;
 const itemTotal = s => s.items.reduce((t, i) => t + i.total, 0);
+// Item total as text: "about N" when any item in it includes an estimate bag, "—" for none
+const itemTotalText = s => { const t = itemTotal(s); return t ? aboutN(s.items.some(i => i.about && i.total), t) : '—'; };
 // A week or day inside a bigger report: its section heading, and its row in the breakdown table
 const blockTitle = d => d.kind === 'week' ? `Week of ${shortDate(d.from)} – ${shortDate(d.to)}` : longDate(d.from);
 const rowLabel   = d => d.kind === 'week' ? `${shortDate(d.from)} – ${shortDate(d.to)}`
@@ -282,7 +285,7 @@ function bodyHtml(d, depth) {
         <tbody>${breakdownRows(d).map(c => `<tr><td>${rowLabel(c)}</td>
           ${c.s.byColor.map(x => `<td class="r">${x.count || '—'}</td>`).join('')}
           <td class="r">${c.s.weighed ? kgLb(c.s.kg) : '—'}</td><td class="r">${c.bins.length || '—'}</td>
-          <td class="r">${itemTotal(c.s) || '—'}</td></tr>`).join('')}</tbody>
+          <td class="r">${itemTotalText(c.s)}</td></tr>`).join('')}</tbody>
       </table></div></section>`;
   }
 
@@ -292,11 +295,11 @@ function bodyHtml(d, depth) {
       <div class="pr-scroll"><table class="pr-table">
         <thead><tr><th>Item</th><th class="r">Count</th><th>Breakdown</th></tr></thead>
         <tbody>${s.items.filter(i => i.total).map(i => `<tr>
-          <td>${i.icon} ${i.label}</td><td class="r">${i.total}</td>
+          <td>${i.icon} ${i.label}</td><td class="r">${aboutN(i.about, i.total)}</td>
           <td>${i.byBrand.filter(b => b.total).map(b => `${esc(b.name)} ${b.total}`).join(' · ') || esc(i.hint || '')}</td>
         </tr>`).join('')}</tbody>
       </table></div>
-      <div class="pr-foot">Counted by hand while filling ${s.tallied} of ${s.count} bags.</div>
+      <div class="pr-foot">Counted by hand while filling ${s.tallied} of ${s.count} bags.${s.items.some(i => i.about && i.total) ? ' "About" = includes a bag where the count at a big pile was estimated.' : ''}</div>
     </section>`;
   }
 
@@ -578,7 +581,7 @@ async function buildPdf(ctx) {
       heading(h);
       table([col, ...COLORS, 'Weight', 'Full bins', 'Items'],
         breakdownRows(d).map(c => [pdfText(rowLabel(c)), ...c.s.byColor.map(x => x.count || '—'),
-          c.s.weighed ? lbKgPdf(c.s.kg) : '—', c.bins.length || '—', itemTotal(c.s) || '—']),
+          c.s.weighed ? lbKgPdf(c.s.kg) : '—', c.bins.length || '—', itemTotalText(c.s)]),
         { columnStyles: { 1: right, 2: right, 3: right, 4: right, 5: right, 6: right } });
     }
 
@@ -586,9 +589,9 @@ async function buildPdf(ctx) {
     if (s.tallied) {
       heading('Items found');
       table(['Item', 'Count', 'Breakdown'],
-        s.items.filter(i => i.total).map(i => [i.label, i.total, pdfText(i.byBrand.filter(b => b.total).map(b => `${b.name} ${b.total}`).join(' · ') || i.hint || '')]),
+        s.items.filter(i => i.total).map(i => [i.label, aboutN(i.about, i.total), pdfText(i.byBrand.filter(b => b.total).map(b => `${b.name} ${b.total}`).join(' · ') || i.hint || '')]),
         { columnStyles: { 1: right } });
-      note(`Counted by hand while filling ${s.tallied} of ${s.count} bags.`);
+      note(`Counted by hand while filling ${s.tallied} of ${s.count} bags.${s.items.some(i => i.about && i.total) ? ' "About" = includes a bag where the count at a big pile was estimated.' : ''}`);
     }
 
     // Supplies used (amounts only, no costs)

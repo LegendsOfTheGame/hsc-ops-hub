@@ -140,7 +140,7 @@ function loadBagDraft(bagStart) {
 function saveBagDraft(d) {
   try { localStorage.setItem(BAG_DRAFT_KEY, JSON.stringify(d)); }
   catch { // storage full: keep the typed fields, drop the photo
-    try { localStorage.setItem(BAG_DRAFT_KEY, JSON.stringify({ ...d, photo: null })); } catch {}
+    try { localStorage.setItem(BAG_DRAFT_KEY, JSON.stringify({ ...d, photo: null, pile: null })); } catch {}
   }
 }
 function clearBagDraft() { try { localStorage.removeItem(BAG_DRAFT_KEY); } catch {} }
@@ -157,7 +157,10 @@ function autoPickBin(near, acc) {
   return { bin: near[0] };
 }
 
-function addTap(key, brand = null) {
+// n > 1 comes from "+ Count" (v2.37.0): Haven counts a pile by category in
+// their head ("4 Tims, 2 McD, 2 other") and types the number once. Each item
+// still goes into the log one by one, so −1 keeps removing the right brand.
+function addTap(key, brand = null, n = 1) {
   // A tally tap during a break ends the break, 90 s back (shift-client.js)
   if (endBreakForItem()) {
     window.dispatchEvent(new Event('hsc:break')); // sidebar shift timer drops "on break"
@@ -165,14 +168,49 @@ function addTap(key, brand = null) {
   }
   const bag = getCurrentBag();
   if (!bag.start) bag.start = new Date().toISOString(); // first pickup starts the bag
-  bag.counts[key] = (bag.counts[key] || 0) + 1;
+  bag.counts[key] = (bag.counts[key] || 0) + n;
   if (brand) {
     bag.brands[key] = bag.brands[key] || {};
-    bag.brands[key][brand] = (bag.brands[key][brand] || 0) + 1;
+    bag.brands[key][brand] = (bag.brands[key][brand] || 0) + n;
   }
-  bag.log.push({ key, brand });
+  for (let k = 0; k < n; k++) bag.log.push({ key, brand });
   saveCurrentBag(bag);
   tallyTick(); // a GPS fix every 10th item (every 3rd near a turnaround), for the side of Barton
+}
+
+// "+ Count": add several of one category in one step. For coffee and fast
+// food the brand split goes in the same step. "Estimate" marks the bag when
+// the count at a big pile was lost; the mark is saved as item_counts.estimate.
+function openCountPad(item, onDone) {
+  const fields = item.brands
+    ? item.brands.map(b => `<label class="count-pad-field">${b.name}<input type="number" inputmode="numeric" min="0" step="1" data-brand="${b.name}" placeholder="0"></label>`).join('')
+    : `<label class="count-pad-field">How many<input type="number" inputmode="numeric" min="0" step="1" placeholder="0"></label>`;
+  openModal(`
+    <div class="modal-header">
+      <h2>${item.icon} ${item.label}: add several</h2>
+      <button class="modal-close">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="count-pad">${fields}</div>
+      <label class="count-pad-estimate"><input type="checkbox" id="count-estimate"${getCurrentBag().estimate ? ' checked' : ''}> Estimate (I lost count)</label>
+      <div class="sv-muted" style="font-size:12px;margin-top:4px">Ticked: this bag's counts are saved as "about". Take a photo of the pile now: Bag Drop asks for it.</div>
+      <button class="btn btn-primary" id="count-add" style="width:100%;margin-top:12px">Add</button>
+    </div>`, box => {
+    const inputs = [...box.querySelectorAll('.count-pad input[type=number]')];
+    setTimeout(() => inputs[0]?.focus(), 50);
+    box.querySelector('#count-add').addEventListener('click', () => {
+      const parts = inputs.map(inp => ({ brand: inp.dataset.brand || null, n: Math.max(0, parseInt(inp.value) || 0) })).filter(p => p.n);
+      const estimate = box.querySelector('#count-estimate').checked;
+      if (!parts.length && !estimate) { showToast('Type a number first', 'error'); inputs[0]?.focus(); return; }
+      if (parts.some(p => p.n > 500)) { showToast('That is more than 500 — check the number', 'error'); return; }
+      parts.forEach(p => addTap(item.key, p.brand, p.n));
+      const bag = getCurrentBag();
+      if (estimate) bag.estimate = true; else delete bag.estimate;
+      saveCurrentBag(bag);
+      closeModal();
+      onDone();
+    });
+  });
 }
 
 function undoTap(key) {
@@ -232,6 +270,14 @@ const itemKeys = item => [item.key, ...(item.merges || [])];
 export function itemCount(counts, item) {
   return itemKeys(item).reduce((s, k) => s + (parseInt(counts?.[k]) || 0), 0);
 }
+
+// "Estimate" bags (v2.37.0): a count lost at a big pile is saved with
+// item_counts.estimate = true. Any total that includes such a bag's count of
+// that item is shown as "about N" in reports, the PDF and the stats post.
+export function estimatedIn(bags, item) {
+  return bags.some(r => r.item_counts?.estimate && itemCount(r.item_counts, item) > 0);
+}
+export const aboutN = (about, text) => (about ? `about ${text}` : `${text}`);
 
 export function brandCount(counts, item, brand) {
   return itemKeys(item).reduce((s, k) => s + (parseInt(counts?.brands?.[k]?.[brand]) || 0), 0);
@@ -328,9 +374,13 @@ export async function renderField(root) {
               ${i.sub ? `<span class="tally-brands">${i.sub.replace('&', '&amp;')}</span>` : ''}
               ${i.brands ? `<span class="tally-brands" id="tally-brands-${i.key}"></span>` : ''}
             </button>
-            <button class="tally-undo" data-key="${i.key}" aria-label="Remove one ${i.label}">−1</button>
+            <div class="tally-row">
+              <button class="tally-undo" data-key="${i.key}" aria-label="Remove one ${i.label}">−1</button>
+              <button class="tally-undo tally-several" data-key="${i.key}" aria-label="Add several ${i.label}">+ Count</button>
+            </div>
           </div>`).join('')}
       </div>
+      <div class="sv-muted" id="bag-estimate" style="font-size:12px;margin-top:6px" hidden>Estimate: this bag's counts will be saved as "about". Bag Drop needs a photo of the pile.</div>
     </div>
 
     <div class="field-actions">
@@ -468,6 +518,7 @@ function mountCurrentBag(root) {
       const br = root.querySelector(`#tally-brands-${i.key}`);
       if (br) br.textContent = brandLine(i, bag.brands[i.key]);
     }
+    root.querySelector('#bag-estimate').hidden = !bag.estimate;
     drawTodayItems(root);
   }
 
@@ -497,7 +548,8 @@ function mountCurrentBag(root) {
     const btn = e.target.closest('[data-key]');
     if (!btn) return;
     const item = LITTER_ITEMS.find(i => i.key === btn.dataset.key);
-    if (btn.classList.contains('tally-undo')) { undoTap(item.key); refresh(); }
+    if (btn.classList.contains('tally-several')) openCountPad(item, refresh);
+    else if (btn.classList.contains('tally-undo')) { undoTap(item.key); refresh(); }
     else if (item.brands) openBrandPicker(item, brand => { addTap(item.key, brand); refresh(); });
     else { addTap(item.key); refresh(); }
   });
@@ -755,6 +807,17 @@ function openBagModal(root) {
               <input type="number" inputmode="numeric" min="0" step="1" data-key="${i.key}" value="${bag.counts[i.key] || 0}">
             </label>`).join('')}
         </div>
+        <label class="count-pad-estimate"><input type="checkbox" id="bag-estimate-flag"${bag.estimate ? ' checked' : ''}> Counts are an estimate (lost count)</label>
+        <div id="bag-pile" hidden style="margin-top:8px">
+          <div style="display:flex;align-items:center;gap:10px">
+            <label for="bag-pile-input" class="btn btn-secondary" style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;margin:0">
+              📷 <span id="bag-pile-label">Pile photo</span>
+            </label>
+            <input type="file" id="bag-pile-input" accept="image/*" style="display:none">
+            <img id="bag-pile-img" hidden style="width:64px;height:64px;object-fit:cover;border-radius:6px;border:1px solid var(--border)">
+          </div>
+          <div style="font-size:11px;color:var(--danger);margin-top:4px">Required with an estimate: the pile before you picked it up. Take it at the pile, then pick it from your photos here.</div>
+        </div>
       </div>
       <div class="form-group">
         <label>Location</label>
@@ -799,8 +862,11 @@ function openBagModal(root) {
     let wantDrop = draft?.drop || null; // a pick from the draft, set once its chip exists
     const drawDrops = () => {
       const keep = wantDrop || chipValue(dropGroup);
-      // Only this side's bins on a Barton shift (side-track.js), both sides near a turnaround
-      const { city, business } = binChoices(bins, here);
+      // Only this side's bins on a Barton shift (side-track.js), both sides near a turnaround.
+      // Crews drop bags only in the black City bins (Haven, 15 Dec 2026). A
+      // bench or ad-unit bin that reports to HSR (bin 47, Victoria North) is
+      // never a drop spot, so Bag Drop leaves it out. Full Bin still lists it.
+      const { city, business } = binChoices(bins?.filter(b => b.reportTo !== 'HSR'), here);
       const near = [...city, ...business].sort((a, b) => a.m - b.m);
       const chips = near.map(b => ({ value: `pt:${b.id}`, text: `${b.label} · ${b.m} m` }));
       if (getRole() === 'admin') chips.push({ value: 'home', text: 'Home bin' });
@@ -894,6 +960,30 @@ function openBagModal(root) {
       } catch { showToast('Could not read that photo — try again', 'error'); }
     });
 
+    // Estimate = photo proof of the pile (Haven, 15 Dec 2026: "there needs to
+    // be photographic proof why"). Saved as the bag's second photo in
+    // image_urls (bag photo first). No camera-only lock: the pile is gone by
+    // Bag Drop time, so the photo taken at the pile is picked from the library.
+    let pileBase64 = null;
+    const estFlag  = box.querySelector('#bag-estimate-flag');
+    const pileBox  = box.querySelector('#bag-pile');
+    const pileImg  = box.querySelector('#bag-pile-img');
+    const showPile = () => { pileBox.hidden = !estFlag.checked; };
+    estFlag.addEventListener('change', showPile);
+    showPile();
+    box.querySelector('#bag-pile-input').addEventListener('change', async e => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        const dataUrl = await shrinkPhoto(file);
+        pileBase64 = dataUrl.split(',')[1];
+        pileImg.src = dataUrl;
+        pileImg.hidden = false;
+        box.querySelector('#bag-pile-label').textContent = 'Change pile photo';
+        keepDraft();
+      } catch { showToast('Could not read that photo — try again', 'error'); }
+    });
+
     // Draft: put back what was typed before a reload, then keep it current
     const notesInput = box.querySelector('#bag-notes');
     const itemInputs = [...box.querySelectorAll('.tally-input input')];
@@ -902,7 +992,7 @@ function openBagModal(root) {
       color: chipValue(colorGroup), weight: weightInput.value, unit,
       drop: chipValue(dropGroup), dropTapped, dropOther: dropOther.value,
       notes: notesInput.value, items: itemInputs.map(i => i.value),
-      photo: photoBase64,
+      photo: photoBase64, pile: pileBase64, estimate: estFlag.checked,
     });
     if (draft) {
       if (draft.color) { setChip(colorGroup, draft.color); colorGroup.dispatchEvent(new Event('click')); }
@@ -916,6 +1006,13 @@ function openBagModal(root) {
         photoImg.src = `data:image/jpeg;base64,${draft.photo}`;
         photoImg.hidden = false;
         box.querySelector('#bag-photo-label').textContent = 'Retake';
+      }
+      if (draft.estimate != null) { estFlag.checked = draft.estimate; showPile(); }
+      if (draft.pile) {
+        pileBase64 = draft.pile;
+        pileImg.src = `data:image/jpeg;base64,${draft.pile}`;
+        pileImg.hidden = false;
+        box.querySelector('#bag-pile-label').textContent = 'Change pile photo';
       }
       showWeight();
       drawDrops();
@@ -961,6 +1058,9 @@ Check the decimal point. Save this weight?`)) {
       });
       counts.brands = brands;
       const itemTotal = countItems(counts);
+      const estimate = itemTotal > 0 && estFlag.checked;
+      if (estimate && !pileBase64) { showToast('An estimate needs a pile photo — add it, or untick the estimate', 'error'); pileBox.scrollIntoView({ block: 'center' }); return; }
+      if (estimate) counts.estimate = true; // reports and posts say "about" for this bag
 
       // Human-readable summary in notes, so the data survives even if the
       // waste columns haven't been migrated yet (see schema.sql)
@@ -968,6 +1068,7 @@ Check the decimal point. Save this weight?`)) {
       if (weightRaw > 0) summary.push(`${weightRaw} ${unit}`);
       if (minutes) summary.push(`${minutes} min`);
       if (itemTotal) summary.push(LITTER_ITEMS.filter(i => counts[i.key]).map(i => `${i.label} ×${counts[i.key]}${i.brands ? ` (${i.brands.filter(x => brands[i.key]?.[x.name]).map(x => `${x.short} ${brands[i.key][x.name]}`).join(', ')})` : ''}`).join(', '));
+      if (estimate) summary.push('counts estimated');
 
       if (!claimLog('bag_drop')) { showToast('A bag was logged under 30 seconds ago — not saved twice', 'error'); return; }
 
@@ -993,7 +1094,7 @@ Check the decimal point. Save this weight?`)) {
       // Offline mode: the bag (photo included) is kept on the phone first, then
       // uploaded. It is safe the moment this returns, signal or not.
       try {
-        await enqueue('bag', { row }, [photoBase64]);
+        await enqueue('bag', { row }, estimate && pileBase64 ? [photoBase64, pileBase64] : [photoBase64]);
       } catch {
         showToast('Could not keep the bag on this phone — try again', 'error');
         releaseLog('bag_drop');

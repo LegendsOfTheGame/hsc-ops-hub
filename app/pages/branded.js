@@ -10,6 +10,7 @@ import { getFreshToken } from '../auth.js';
 import { UPLOAD_WORKER_URL } from '../config.js';
 import { readPhotoMeta, safeUrl, localDateStr } from '../utils.js';
 import { loadBagLogs, weekStats, methodLine, takePendingWeek } from './stats-post.js';
+import { aboutN } from './field.js';
 
 const W = 1080, H = 1440;
 const M = 56;                       // side margin, same as the workers
@@ -446,7 +447,7 @@ function layoutStats(ctx, s, assets) {
   statTile(ctx, TILES[0], M,            ty,            tw, th, n0(st.count), st.count === 1 ? 'bag of litter' : 'bags of litter');
   statTile(ctx, TILES[1], M + tw + gap, ty,            tw, th, `${n1(st.lb)} lb`, 'litter removed', weighNote);
   statTile(ctx, TILES[2], M,            ty + th + gap, tw, th, `${n1(st.hours)} hrs`, 'spent filling bags', st.count ? part(st.timed, 'timed') : '');
-  statTile(ctx, TILES[3], M + tw + gap, ty + th + gap, tw, th, n0(st.itemTotal), 'items counted by hand', st.count ? part(st.counted, 'counted') : '');
+  statTile(ctx, TILES[3], M + tw + gap, ty + th + gap, tw, th, aboutN(st.itemsAbout, n0(st.itemTotal)), 'items counted by hand', st.count ? part(st.counted, 'counted') : '');
 
   // What we counted: two columns, LITTER_ITEMS order, zero rows left out
   let y = ty + 2 * th + gap + 64;
@@ -476,11 +477,11 @@ function layoutStats(ctx, s, assets) {
     font(ctx, 30);
     ctx.fillStyle = BV.navy;
     ctx.textAlign = 'left';
-    ctx.fillText(it.label, x + 26, ry + rh / 2 + 11, cw - 140);
+    ctx.fillText(it.label, x + 26, ry + rh / 2 + 11, cw - (it.about ? 230 : 140)); // room for "about N"
     font(ctx, 30, true);
     ctx.fillStyle = BV.navy;
     ctx.textAlign = 'right';
-    ctx.fillText(n0(it.total), x + cw - 26, ry + rh / 2 + 11);
+    ctx.fillText(aboutN(it.about, n0(it.total)), x + cw - 26, ry + rh / 2 + 11);
   });
   return [];
 }
@@ -709,7 +710,7 @@ export async function renderBranded(root) {
     s.stats = st;
     // Library title and the AI draft's context (the photo layouts keep their own headline)
     s.statsTitle = `Barton Village · ${st.headline}`;
-    s.statsSub = st.count ? `${st.count} bags · ${n1(st.lb)} lb (${n1(st.kg)} kg) · ${n1(st.hours)} hrs filling bags · ${st.itemTotal} items counted` : 'No bags logged this week';
+    s.statsSub = st.count ? `${st.count} bags · ${n1(st.lb)} lb (${n1(st.kg)} kg) · ${n1(st.hours)} hrs filling bags · ${aboutN(st.itemsAbout, st.itemTotal)} items counted` : 'No bags logged this week';
     note.textContent = `${st.range}: ${st.count} bag${st.count === 1 ? '' : 's'} logged on Barton Village days.`
       + (st.count && st.weighed < st.count ? ` ${st.count - st.weighed} not weighed.` : '')
       + (st.count && st.timed < st.count ? ` ${st.count - st.timed} not timed.` : '');

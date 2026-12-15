@@ -2,7 +2,7 @@ import { select } from '../db.js';
 import { localDateStr, fmtDate, isBiaDay, navigate, SEASON_START, notBeforeSeason, reportLocalDate } from '../utils.js';
 import { setPendingWeek } from './stats-post.js';
 import { getRole, forRole } from '../auth.js';
-import { bagFactor, LITTER_ITEMS, countItems, itemCount, brandCount } from './field.js';
+import { bagFactor, LITTER_ITEMS, countItems, itemCount, brandCount, estimatedIn, aboutN } from './field.js';
 import { reportCardHtml, mountReportCard } from './report-pdf.js';
 
 const LB_PER_KG = 2.20462;
@@ -245,7 +245,7 @@ function computeWaste(bags, bins) {
     const total = sum(counted, r => itemCount(r.item_counts, i));
     // Brand split: admin only (Haven, 3 Dec 2026)
     const byBrand = getRole() !== 'admin' ? [] : (i.brands || []).map(b => ({ ...b, total: sum(counted, r => brandCount(r.item_counts, i, b.name)) }));
-    return { ...i, total, byBrand, perBag: countedEq ? total / countedEq : 0, est: countedEq ? total / countedEq * bagsEq : 0 };
+    return { ...i, total, byBrand, about: estimatedIn(counted, i), perBag: countedEq ? total / countedEq : 0, est: countedEq ? total / countedEq * bagsEq : 0 };
   });
 
   return {
@@ -320,9 +320,9 @@ function renderWaste(root) {
 
   if (w.countedCount) {
     html += `<div class="waste-stats">
-      ${w.items.map(i => stat(n0(i.total), `${i.icon} ${i.label.toLowerCase()} counted`, `${n1(i.perBag)} per bag${w.countedCount < w.bagCount ? ` · ≈ ${n0(i.est)} across all bags` : ''}${brandSplit(i)}`)).join('')}
+      ${w.items.map(i => stat(aboutN(i.about, n0(i.total)), `${i.icon} ${i.label.toLowerCase()} counted`, `${n1(i.perBag)} per bag${w.countedCount < w.bagCount ? ` · ≈ ${n0(i.est)} across all bags` : ''}${brandSplit(i)}`)).join('')}
     </div>
-    <div style="font-size:11px;color:var(--text-muted);margin:-8px 0 16px">Items tallied in ${n0(w.countedCount)} of ${n0(w.bagCount)} bags.</div>`;
+    <div style="font-size:11px;color:var(--text-muted);margin:-8px 0 16px">Items tallied in ${n0(w.countedCount)} of ${n0(w.bagCount)} bags.${w.items.some(i => i.about && i.total) ? ' "About" = includes a bag where the count at a big pile was estimated.' : ''}</div>`;
   }
 
   // Monthly breakdown
@@ -344,7 +344,7 @@ function renderWaste(root) {
       <td>${c.weighedCount ? `${n1(c.weighedKg * LB_PER_KG)} lb / ${n1(c.weighedKg)} kg <span style="color:var(--text-muted)">(${c.weighedCount})</span>` : '—'}</td>
       <td>${c.timedCount ? `${n0(c.avgMin)} min` : '—'}</td>
       <td>${c.binCount}${c.overflowing ? ` <span style="color:var(--text-muted)">(${c.overflowing} over)</span>` : ''}</td>
-      ${LITTER_ITEMS.map(i => `<td>${c.countedCount ? n0(c.items.find(x => x.key === i.key).total) : '—'}</td>`).join('')}
+      ${LITTER_ITEMS.map(i => { const x = c.items.find(y => y.key === i.key); return `<td>${c.countedCount ? aboutN(x.about, n0(x.total)) : '—'}</td>`; }).join('')}
     </tr>`;
   }).join('');
 

@@ -4,7 +4,7 @@
 // Village gets one every week in the 2027 season. Numbers are descriptive only.
 import { select } from '../db.js';
 import { isBiaDay } from '../utils.js';
-import { LITTER_ITEMS, itemCount, countItems } from './field.js';
+import { LITTER_ITEMS, itemCount, countItems, estimatedIn } from './field.js';
 import { weekOf } from './report-pdf.js';
 
 export const LB_PER_KG = 2.20462;
@@ -50,7 +50,7 @@ export function weekStats(allBags, date) {
   const counted = bags.filter(r => r.item_counts && countItems(r.item_counts) > 0);
   const kg      = weighed.reduce((s, r) => s + parseFloat(r.bag_weight_kg), 0);
   const minutes = timed.reduce((s, r) => s + parseFloat(r.bag_minutes), 0);
-  const items   = LITTER_ITEMS.map(i => ({ key: i.key, label: i.label, total: bags.reduce((s, r) => s + itemCount(r.item_counts, i), 0) }));
+  const items   = LITTER_ITEMS.map(i => ({ key: i.key, label: i.label, total: bags.reduce((s, r) => s + itemCount(r.item_counts, i), 0), about: estimatedIn(bags, i) }));
   return {
     from, to, ...weekLabels(from, to),
     count: bags.length,
@@ -58,6 +58,7 @@ export function weekStats(allBags, date) {
     timed: timed.length, hours: minutes / 60,
     counted: counted.length, itemTotal: items.reduce((s, i) => s + i.total, 0),
     items: items.filter(i => i.total), // zero rows are left out
+    itemsAbout: items.some(i => i.about && i.total), // the total includes an estimate bag
     photos: bags.filter(r => r.image_url).length,
     gps: bags.filter(r => String(r.location || '').trim()).length,
   };

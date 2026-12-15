@@ -1190,3 +1190,14 @@ body.printing { overflow: hidden; }
 .pr-hot-legend i { display: block; height: 8px; border-radius: 3px; margin-bottom: 3px; }
 .pr-dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
 .pr-note-small { font-size: 11px; color: #777; }
+
+/* "+ Count" on the tally tiles and its pad (v2.37.0) */
+.tally-row { display: flex; gap: 4px; }
+.tally-row .tally-undo { flex: 1; }
+.tally-several { color: var(--accent); white-space: nowrap; }
+.tally-row .tally-undo:first-child { flex: 0 0 34%; }
+.count-pad { display: flex; gap: 10px; }
+.count-pad-field { flex: 1; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text-muted); margin: 0; }
+.count-pad-field input { font-size: 24px; padding: 10px; text-align: center; width: 100%; box-sizing: border-box; }
+.count-pad-estimate { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 14px; font-weight: 400; }
+.count-pad-estimate input { width: 20px; height: 20px; }

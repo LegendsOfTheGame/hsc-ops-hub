@@ -90,6 +90,8 @@ const sameRow = async (table, col, value) => {
 const HANDLERS = {
   async bag(item) {
     const row = { ...item.data.row, image_url: item.urls[0] ?? item.data.row.image_url ?? null };
+    // An estimate bag carries a second photo, the pile (v2.37.0): bag photo first, pile second
+    if (item.urls.length > 1) row.image_urls = item.urls.filter(Boolean);
     if (await sameRow('field_logs', 'logged_at', row.logged_at)) return '';
     const { error } = await insert('field_logs', row);
     if (!error) return '';
