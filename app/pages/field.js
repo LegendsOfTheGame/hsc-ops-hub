@@ -181,10 +181,34 @@ function addTap(key, brand = null, n = 1) {
 // "+ Count": add several of one category in one step. For coffee and fast
 // food the brand split goes in the same step. "Estimate" marks the bag when
 // the count at a big pile was lost; the mark is saved as item_counts.estimate.
+// Pile photo for an estimate (v2.37.1). Haven, 15 Dec 2026: an estimate needs
+// photographic proof why, taken at the pile on the "+ Count" step. It is kept
+// on the phone under its own key (per bag) until Bag Drop saves it as the
+// bag's second photo.
+const PILE_KEY = 'hsc2_bag_pile';
+function loadPilePhoto(bagStart) {
+  try {
+    const d = JSON.parse(localStorage.getItem(PILE_KEY));
+    if (d && d.bagStart === (bagStart || null)) return d.photo;
+  } catch {}
+  return null;
+}
+function savePilePhoto(bagStart, photo) {
+  try { localStorage.setItem(PILE_KEY, JSON.stringify({ bagStart: bagStart || null, photo })); return true; }
+  catch { return false; }
+}
+function clearPilePhoto() { try { localStorage.removeItem(PILE_KEY); } catch {} }
+
+// "+ Count": add several of one category in one step. For coffee and fast
+// food the brand split goes in the same step. "Estimate" marks the bag when
+// the count at a big pile was lost; the mark is saved as item_counts.estimate,
+// and it needs a photo of the pile (camera only: it is taken here, at the pile).
 function openCountPad(item, onDone) {
   const fields = item.brands
     ? item.brands.map(b => `<label class="count-pad-field">${b.name}<input type="number" inputmode="numeric" min="0" step="1" data-brand="${b.name}" placeholder="0"></label>`).join('')
     : `<label class="count-pad-field">How many<input type="number" inputmode="numeric" min="0" step="1" placeholder="0"></label>`;
+  const bag0 = getCurrentBag();
+  let pile = loadPilePhoto(bag0.start);
   openModal(`
     <div class="modal-header">
       <h2>${item.icon} ${item.label}: add several</h2>
@@ -192,20 +216,54 @@ function openCountPad(item, onDone) {
     </div>
     <div class="modal-body">
       <div class="count-pad">${fields}</div>
-      <label class="count-pad-estimate"><input type="checkbox" id="count-estimate"${getCurrentBag().estimate ? ' checked' : ''}> Estimate (I lost count)</label>
-      <div class="sv-muted" style="font-size:12px;margin-top:4px">Ticked: this bag's counts are saved as "about". Take a photo of the pile now: Bag Drop asks for it.</div>
+      <label class="count-pad-estimate"><input type="checkbox" id="count-estimate"${bag0.estimate ? ' checked' : ''}> Estimate (I lost count)</label>
+      <div id="count-pile" hidden style="margin-top:8px">
+        <div style="display:flex;align-items:center;gap:10px">
+          <label for="count-pile-input" class="btn btn-secondary" style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;margin:0">
+            📷 <span id="count-pile-label">Photo of the pile</span>
+          </label>
+          <input type="file" id="count-pile-input" accept="image/*" capture="environment" style="display:none">
+          <img id="count-pile-img" hidden style="width:64px;height:64px;object-fit:cover;border-radius:6px;border:1px solid var(--border)">
+        </div>
+        <div style="font-size:12px;color:var(--danger);margin-top:4px">Required with an estimate: the pile before you pick it up. It is the proof of why the count is "about".</div>
+      </div>
       <button class="btn btn-primary" id="count-add" style="width:100%;margin-top:12px">Add</button>
     </div>`, box => {
     const inputs = [...box.querySelectorAll('.count-pad input[type=number]')];
+    const est = box.querySelector('#count-estimate');
+    const pileBox = box.querySelector('#count-pile');
+    const pileImg = box.querySelector('#count-pile-img');
+    const showPhoto = () => {
+      if (!pile) return;
+      pileImg.src = `data:image/jpeg;base64,${pile}`;
+      pileImg.hidden = false;
+      box.querySelector('#count-pile-label').textContent = 'Retake';
+    };
+    const showPile = () => { pileBox.hidden = !est.checked; };
+    est.addEventListener('change', showPile);
+    showPile();
+    showPhoto();
+    box.querySelector('#count-pile-input').addEventListener('change', async e => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        pile = (await shrinkPhoto(file, 1200)).split(',')[1];
+        showPhoto();
+      } catch { showToast('Could not read that photo — try again', 'error'); }
+    });
     setTimeout(() => inputs[0]?.focus(), 50);
     box.querySelector('#count-add').addEventListener('click', () => {
       const parts = inputs.map(inp => ({ brand: inp.dataset.brand || null, n: Math.max(0, parseInt(inp.value) || 0) })).filter(p => p.n);
-      const estimate = box.querySelector('#count-estimate').checked;
+      const estimate = est.checked;
       if (!parts.length && !estimate) { showToast('Type a number first', 'error'); inputs[0]?.focus(); return; }
       if (parts.some(p => p.n > 500)) { showToast('That is more than 500 — check the number', 'error'); return; }
+      if (estimate && !pile) { showToast('An estimate needs a photo of the pile', 'error'); return; }
       parts.forEach(p => addTap(item.key, p.brand, p.n));
       const bag = getCurrentBag();
-      if (estimate) bag.estimate = true; else delete bag.estimate;
+      if (estimate) {
+        bag.estimate = true;
+        if (!savePilePhoto(bag.start, pile)) showToast('Phone storage is full — the pile photo was not kept. Add it again on Bag Drop', 'error', 6000);
+      } else delete bag.estimate;
       saveCurrentBag(bag);
       closeModal();
       onDone();
@@ -380,7 +438,7 @@ export async function renderField(root) {
             </div>
           </div>`).join('')}
       </div>
-      <div class="sv-muted" id="bag-estimate" style="font-size:12px;margin-top:6px" hidden>Estimate: this bag's counts will be saved as "about". Bag Drop needs a photo of the pile.</div>
+      <div class="sv-muted" id="bag-estimate" style="font-size:12px;margin-top:6px" hidden>Estimate: this bag's counts will be saved as "about", with the pile photo.</div>
     </div>
 
     <div class="field-actions">
@@ -540,6 +598,7 @@ function mountCurrentBag(root) {
     const n = countItems(bag.counts);
     if (n && !confirm(`Cancel this bag? The timer stops and ${n} tallied item${n === 1 ? '' : 's'} will be cleared.`)) return;
     saveCurrentBag({ start: null, counts: {}, brands: {}, log: [] });
+    clearPilePhoto();
     showToast('Bag cancelled');
     refresh();
   });
@@ -816,7 +875,7 @@ function openBagModal(root) {
             <input type="file" id="bag-pile-input" accept="image/*" style="display:none">
             <img id="bag-pile-img" hidden style="width:64px;height:64px;object-fit:cover;border-radius:6px;border:1px solid var(--border)">
           </div>
-          <div style="font-size:11px;color:var(--danger);margin-top:4px">Required with an estimate: the pile before you picked it up. Take it at the pile, then pick it from your photos here.</div>
+          <div style="font-size:11px;color:var(--danger);margin-top:4px">Required with an estimate: the pile before you picked it up. The photo from + Count is used; change it here only if it is wrong.</div>
         </div>
       </div>
       <div class="form-group">
@@ -964,13 +1023,18 @@ function openBagModal(root) {
     // be photographic proof why"). Saved as the bag's second photo in
     // image_urls (bag photo first). No camera-only lock: the pile is gone by
     // Bag Drop time, so the photo taken at the pile is picked from the library.
-    let pileBase64 = null;
+    let pileBase64 = loadPilePhoto(bag.start); // taken on the + Count step
     const estFlag  = box.querySelector('#bag-estimate-flag');
     const pileBox  = box.querySelector('#bag-pile');
     const pileImg  = box.querySelector('#bag-pile-img');
     const showPile = () => { pileBox.hidden = !estFlag.checked; };
     estFlag.addEventListener('change', showPile);
     showPile();
+    if (pileBase64) {
+      pileImg.src = `data:image/jpeg;base64,${pileBase64}`;
+      pileImg.hidden = false;
+      box.querySelector('#bag-pile-label').textContent = 'Change pile photo';
+    }
     box.querySelector('#bag-pile-input').addEventListener('change', async e => {
       const file = e.target.files[0];
       if (!file) return;
@@ -1007,7 +1071,8 @@ function openBagModal(root) {
         photoImg.hidden = false;
         box.querySelector('#bag-photo-label').textContent = 'Retake';
       }
-      if (draft.estimate != null) { estFlag.checked = draft.estimate; showPile(); }
+      // An estimate set on + Count after the draft was kept still wins
+      if (draft.estimate != null) { estFlag.checked = draft.estimate || !!bag.estimate; showPile(); }
       if (draft.pile) {
         pileBase64 = draft.pile;
         pileImg.src = `data:image/jpeg;base64,${draft.pile}`;
@@ -1102,6 +1167,7 @@ Check the decimal point. Save this weight?`)) {
         return;
       }
       clearBagDraft();
+      clearPilePhoto();
       startNewBag(); // the next bag starts now; the queued row holds this tally
       refreshBagCard(); // counters back to 0 on screen
       closeModal();

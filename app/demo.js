@@ -153,6 +153,8 @@ function seed() {
       // A bench bin that reports to HSR: Full Bin lists it, Bag Drop never does
       { kind: 'City litter bin', name: 'Sample / HSR bench', report_to: 'HSR', lat: 43.2578, lng: -79.8504 }],
     clients: [{ name: 'Sample BIA', kind: 'bia', active: true, weekly_card: true, monthly_report: true }, { name: 'Demo Property Co.', kind: 'property_owner', active: true, weekly_card: false, monthly_report: false }],
+    // Sample rows for the admin Home data checks (the real ones come from the data_checks view)
+    data_checks: [{ check_key: 'no_bin', source: 'field_logs', record_id: 9001, on_date: day(-1), detail: 'bin_full' }, { check_key: 'graffiti_pending_14d', source: 'graffiti_log', record_id: 9002, on_date: day(-20), detail: 'Sample St' }],
     routes: [{ id: 'primary', name: 'Sample route', line: DEMO_ROUTE, length_m: 4100, notes: 'Demo only' }],
     properties: [{ address: '12 Sample St', name: 'Demo Bakery', side: 'North', status: 'active' }, { address: '34 Sample St', name: 'Example Bike Shop', side: 'South', status: 'active' }],
     branded_posts: [{ layout: 'single', tag: 'graffiti', headline: 'Sample post', subline: 'Made-up', caption_title: 'Sample', caption_line: 'Sample', image_url: postPhoto, image_key: 'sample', short_url: 'https://example.com/demo', originals: [{ slot: 'main', key: 'sample', width: 480, height: 640 }] }],

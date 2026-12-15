@@ -1,6 +1,20 @@
 import { select, update } from '../db.js';
 import { navigate, fmtDate, showToast, esc, localDateStr, fullRouteDue, TURN_FULL, TURN_SHORT, withMap } from '../utils.js';
 import { pinchClosed } from '../route-math.js';
+import { getRole } from '../auth.js';
+import { weekCardItem, openWeekCard } from '../weekly-stats.js';
+import { registerWeeklyPush } from '../side-check.js';
+
+// Data checks (v2.38.0, 15 Dec 2026): the Supabase view data_checks lists
+// records from 15 Dec 2026 on that need a fix. Admin only (the view returns
+// nothing to other logins). One line per check, with the record numbers.
+const DATA_CHECKS = {
+  no_bin:               { icon: '🗑️', page: 'field',    one: 'bag or full bin has no mapped bin',          many: 'bags or full bins have no mapped bin' },
+  typed_spot:           { icon: '✏️', page: 'field',    one: 'bag has a drop spot typed as text',          many: 'bags have a drop spot typed as text' },
+  estimate_no_pile:     { icon: '📷', page: 'field',    one: 'estimate bag has no pile photo',             many: 'estimate bags have no pile photo' },
+  removal_no_spot:      { icon: '🔗', page: 'graffiti', one: 'removal is not linked to a graffiti spot',   many: 'removals are not linked to a graffiti spot' },
+  graffiti_pending_14d: { icon: '⏳', page: 'graffiti', one: 'graffiti spot is still Pending after 14 days', many: 'graffiti spots are still Pending after 14 days' },
+};
 
 const DAY_NAMES   = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const MONTH_NAMES = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -84,11 +98,14 @@ function statCard(label, val, sub, target, alert = '') {
 }
 
 async function loadStats(root) {
-  const [graffiti, reports, sites] = await Promise.all([
+  const [graffiti, reports, sites, checks] = await Promise.all([
     select('graffiti_log'),
     select('incoming_reports', { filter: { status: 'pending' } }),
     select('client_sites'),
+    getRole() === 'admin' ? select('data_checks') : Promise.resolve({ data: [] }),
   ]);
+  const weekCard = await weekCardItem(); // admin only, Friday 17:00 on (weekly-stats.js)
+  if (getRole() === 'admin') registerWeeklyPush(); // Friday 17:00 push to this phone
 
   // A failed load must never read as "All clear" or zero
   if (graffiti.error || reports.error || sites.error) {
@@ -142,6 +159,15 @@ async function loadStats(root) {
     msg: `<strong>${deadlineRisk}</strong> graffiti ${deadlineRisk === 1 ? 'entry is' : 'entries are'} past 35 days — city reporting window closing` });
   if (pendingReports > 0) items.push({ icon: '📥', color: 'var(--info)', page: 'inbox',
     msg: `<strong>${pendingReports}</strong> ${pendingReports === 1 ? 'report' : 'reports'} in the inbox not yet reviewed` });
+  if (weekCard) items.push(weekCard);
+  if (checks.error) items.push({ icon: '⚠', color: '#f59e0b', page: 'home', msg: 'Data checks could not load' });
+  for (const [key, c] of Object.entries(DATA_CHECKS)) {
+    const rows = (checks.data || []).filter(r => r.check_key === key);
+    if (!rows.length) continue;
+    const ids = rows.map(r => `#${r.record_id}`).join(', ');
+    items.push({ icon: c.icon, color: '#f59e0b', page: c.page,
+      msg: `<strong>${rows.length}</strong> ${rows.length === 1 ? c.one : c.many} <span style="color:var(--text-muted)">(${esc(ids)})</span>` });
+  }
 
   if (!items.length) {
     body.innerHTML = `<div style="display:flex;align-items:center;gap:8px;color:#22c55e;font-size:13px;"><span>✓</span><span>All clear — nothing requires immediate action.</span></div>`;
@@ -157,7 +183,7 @@ async function loadStats(root) {
   `).join('');
 
   body.querySelectorAll('.attention-row').forEach(row => {
-    row.addEventListener('click', () => navigate(row.dataset.page));
+    row.addEventListener('click', () => row.dataset.page === 'weekly-stats' ? openWeekCard() : navigate(row.dataset.page));
   });
 }
 

@@ -417,3 +417,40 @@ do $$ begin
   create policy "Authenticated users only" on branded_posts
     for all to authenticated using (true) with check (true);
 exception when duplicate_object then null; end $$;
+
+-- ── data_checks view (v2.38.0, applied 15 Dec 2026 as migration data_checks_view) ──
+-- Records from 15 Dec 2026 on that need a fix, shown on the admin Home page.
+-- Full SQL: change8_data_checks.sql. Admin only; security_invoker.
+create or replace view public.data_checks with (security_invoker = true) as
+with s as (select '2026-12-15'::date as d)
+select * from (
+  select 'no_bin' as check_key, 'field_logs' as source, f.id as record_id, f.date::date as on_date, f.type as detail
+    from public.field_logs f, s
+   where f.type in ('bag_drop', 'bin_full') and f.date::date >= s.d
+     and f.drop_point_id is null and coalesce(f.drop_spot, '') = ''
+  union all
+  select 'typed_spot', 'field_logs', f.id, f.date::date, f.drop_spot
+    from public.field_logs f, s
+   where f.type = 'bag_drop' and f.date::date >= s.d
+     and f.drop_point_id is null and coalesce(f.drop_spot, '') not in ('', 'Home bin')
+  union all
+  select 'estimate_no_pile', 'field_logs', f.id, f.date::date, null
+    from public.field_logs f, s
+   where f.type = 'bag_drop' and f.date::date >= s.d
+     and (f.item_counts ->> 'estimate') = 'true'
+     and coalesce(jsonb_array_length(case when jsonb_typeof(f.image_urls) = 'array' then f.image_urls end), 0) < 2
+  union all
+  select 'removal_no_spot', 'graffiti_removals', r.id, r.date_cleaned, r.property
+    from public.graffiti_removals r, s
+   where r.date_cleaned >= s.d and r.graffiti_id is null
+  union all
+  select 'graffiti_pending_14d', 'graffiti_log', g.id, (g.created_at at time zone 'America/Toronto')::date, g.location
+    from public.graffiti_log g, s
+   where g.status = 'Pending'
+     and (g.created_at at time zone 'America/Toronto')::date >= s.d
+     and (g.created_at at time zone 'America/Toronto')::date < current_date - 14
+) x
+where (auth.jwt() -> 'app_metadata' ->> 'role') = 'admin';
+
+revoke all on public.data_checks from anon, authenticated;
+grant select on public.data_checks to authenticated;

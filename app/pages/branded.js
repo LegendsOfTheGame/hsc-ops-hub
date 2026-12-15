@@ -11,6 +11,8 @@ import { UPLOAD_WORKER_URL } from '../config.js';
 import { readPhotoMeta, safeUrl, localDateStr } from '../utils.js';
 import { loadBagLogs, weekStats, methodLine, takePendingWeek } from './stats-post.js';
 import { aboutN } from './field.js';
+import { fridayPostTime } from '../weekly-stats.js';
+import { weekCardDone } from '../side-check.js';
 
 const W = 1080, H = 1440;
 const M = 56;                       // side margin, same as the workers
@@ -914,6 +916,7 @@ export async function renderBranded(root) {
       });
       if (error) throw new Error('photos stored, but the library record failed');
       lastSaved = sig;
+      if (isStats) weekCardDone(s.stats.from); // no Friday 17:00 push for a week whose card is saved
       status('Saved to the library ✓', 'ok');
       showShortLink(up.short_url || up.image_url);
     } catch (err) {
@@ -1268,6 +1271,14 @@ function showDetail(el, r) {
   el.querySelectorAll('.bp-link').forEach(inp => inp.addEventListener('focus', () => inp.select()));
   el.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', () => copy(btn.dataset.copy, btn)));
   wireQueue(el, [r]);
+  // Weekly stats card (v2.38.0): the caption starts from the card's own
+  // numbers, and the time is Friday 18:30 of that week, so with the worker's
+  // up to 30 min move it goes live Friday after 18:00 (Haven, 15 Dec 2026).
+  if (r.layout === 'stats') {
+    const cap = el.querySelector('[data-q="caption"]'), due = el.querySelector('[data-q="due"]');
+    if (cap && !cap.value) { cap.value = [r.headline, r.subline].filter(Boolean).join('\n\n'); cap.dispatchEvent(new Event('input', { bubbles: true })); }
+    if (due && !due.value) due.value = fridayPostTime(localDateStr(new Date(r.created_at)));
+  }
 
   // Share link: anyone can open it for 7 days, no sign-in (for City / client reports)
   el.querySelectorAll('[data-share]').forEach(btn => btn.addEventListener('click', async () => {

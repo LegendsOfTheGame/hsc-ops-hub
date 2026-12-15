@@ -50,6 +50,16 @@ self.addEventListener('fetch', e => {
 self.addEventListener('push', e => {
   let data = {};
   try { data = e.data ? e.data.json() : {}; } catch {}
+  // Weekly stats card ready (v2.38.0): Friday 17:00, admin phones only
+  if (data.kind === 'weekly-stats') {
+    e.waitUntil(self.registration.showNotification(data.title || 'Weekly stats', {
+      body: data.body || "This week's stats card is ready. Tap to check it.",
+      tag: 'weekly-stats',
+      icon: 'icon-192.png',
+      data: { kind: 'weekly-stats' },
+    }));
+    return;
+  }
   e.waitUntil(self.registration.showNotification(data.title || 'Side check', {
     body: data.body || 'Which side of Barton are you on? Tap to answer.',
     tag: 'side-check',       // a new check replaces the last one on the lock screen
@@ -64,11 +74,12 @@ self.addEventListener('notificationclick', e => {
   e.waitUntil((async () => {
     const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const open = all.find(c => c.url.startsWith(self.registration.scope));
+    const weekly = e.notification.data?.kind === 'weekly-stats';
     if (open) {
       await open.focus();
-      open.postMessage({ type: 'side-check' });
+      open.postMessage({ type: weekly ? 'weekly-stats' : 'side-check' });
     } else {
-      await self.clients.openWindow(new URL('./?sidecheck=1', self.registration.scope).href);
+      await self.clients.openWindow(new URL(weekly ? './?weeklystats=1' : './?sidecheck=1', self.registration.scope).href);
     }
   })());
 });

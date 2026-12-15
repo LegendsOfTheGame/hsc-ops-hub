@@ -78,6 +78,26 @@ export function stopSideCheck() {
   return call('/stop');
 }
 
+// Weekly stats push (v2.38.0): Friday 17:00 Toronto, admin phones only, the
+// worker sends "This week's stats card is ready" unless the card is saved.
+// The push address is sent again at most once a day (Home page open).
+const WEEKLY_KEY = 'hsc2_weekly_push';
+export async function registerWeeklyPush() {
+  if (!sideChecksOn()) return;
+  const today = new Date().toISOString().slice(0, 10);
+  try { if (localStorage.getItem(WEEKLY_KEY) === today) return; } catch {}
+  try {
+    const sub = await subscription();
+    const r = await call('/weekly', { subscription: sub.toJSON() });
+    if (r.ok) localStorage.setItem(WEEKLY_KEY, today);
+  } catch { /* no push address: Home still shows the line */ }
+}
+
+// The week's card is saved: no Friday push for that week. `week` = its Sunday.
+export function weekCardDone(week) {
+  return call('/week-done', { week });
+}
+
 // One notification now, to try it
 export function testSideCheck() {
   return call('/test');
@@ -139,8 +159,14 @@ export function askSide() {
 export function listenForSideChecks() {
   navigator.serviceWorker?.addEventListener('message', e => {
     if (e.data?.type === 'side-check') askSide();
+    if (e.data?.type === 'weekly-stats') import('./weekly-stats.js').then(m => m.openWeekCard());
   });
   const url = new URL(location.href);
+  if (url.searchParams.has('weeklystats')) {
+    url.searchParams.delete('weeklystats');
+    history.replaceState(null, '', url.pathname + url.search + url.hash);
+    setTimeout(() => import('./weekly-stats.js').then(m => m.openWeekCard()), 300);
+  }
   if (url.searchParams.has('sidecheck')) {
     url.searchParams.delete('sidecheck');
     history.replaceState(null, '', url.pathname + url.search + url.hash);

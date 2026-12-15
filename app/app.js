@@ -6,6 +6,7 @@ import { showToast, localDateStr, openModal, closeModal, initChips, chipValue, e
 import { renderHome, shiftPlan } from './pages/home.js';
 import { askAgreement }    from './agreement.js';
 import { startSideCheck, stopSideCheck, listenForSideChecks } from './side-check.js';
+import { askWorkingFriday } from './weekly-stats.js';
 import { startSideTracking } from './side-track.js';
 import { renderField, startBagWithShift } from './pages/field.js';
 import { renderGraffiti }  from './pages/graffiti.js';
@@ -340,6 +341,8 @@ function initPunchClock() {
     if (auto) showToast(`Shift ended automatically at ${at} — ${hours.toFixed(2)} hrs`, 'info', 6000);
     else      showToast(`Shift saved — ${hours.toFixed(2)} hrs`);
     updateDisplay();
+    // Thursday: "Are we working Friday?" (admin). No opens the weekly stats card.
+    if (!auto && await askWorkingFriday()) return;
     navigate('shifts');
   }
 
