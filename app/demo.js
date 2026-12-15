@@ -147,9 +147,9 @@ function seed() {
     // (Bag Drop, Full Bin) have something to show. Row 2 is a cardboard bin
     // because field.js leaves out point 2 (a duplicate in the real table).
     street_points: [
-      { kind: 'City litter bin', lat: 43.25785, lng: -79.85045 },
+      { kind: 'City litter bin', name: 'Sample / Demo Shop', report_to: '311', lat: 43.25785, lng: -79.85045 },
       { kind: 'Business bin', business: 'Demo Shop', bin_type: 'Cardboard', lat: 43.2579, lng: -79.8493 },
-      { kind: 'Business bin', business: 'Demo Shop', lat: 43.2579, lng: -79.8492 }],
+      { kind: 'Business bin', business: 'Demo Shop', name: 'Trash / Demo Shop', lat: 43.2579, lng: -79.8492 }],
     clients: [{ name: 'Sample BIA', kind: 'bia', active: true, weekly_card: true, monthly_report: true }, { name: 'Demo Property Co.', kind: 'property_owner', active: true, weekly_card: false, monthly_report: false }],
     routes: [{ id: 'primary', name: 'Sample route', line: DEMO_ROUTE, length_m: 4100, notes: 'Demo only' }],
     properties: [{ address: '12 Sample St', name: 'Demo Bakery', side: 'North', status: 'active' }, { address: '34 Sample St', name: 'Example Bike Shop', side: 'South', status: 'active' }],

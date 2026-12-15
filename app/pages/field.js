@@ -769,6 +769,8 @@ function openBagModal(root) {
         <div class="chip-group" id="bag-drop"></div>
         <input type="text" id="bag-drop-other" placeholder="e.g. BIA office" hidden style="margin-top:6px">
         <div class="gps-hint" id="bag-drop-hint">Finding the nearest bins…</div>
+        <div class="bin-tools" id="bag-bin-tools"></div>
+        <div id="bag-bin-edit" hidden></div>
       </div>
       <div class="form-group">
         <label>Notes <span style="font-weight:400;font-size:11px">(optional)</span></label>
@@ -798,17 +800,19 @@ function openBagModal(root) {
     const drawDrops = () => {
       const keep = wantDrop || chipValue(dropGroup);
       // Only this side's bins on a Barton shift (side-track.js), both sides near a turnaround
-      const near = bins && here ? binsForSide(bins).map(b => ({ ...b, m: Math.round(metresBetween(here, b)) })).sort((a, b) => a.m - b.m).slice(0, 3) : [];
+      const { city, business } = binChoices(bins, here);
+      const near = [...city, ...business].sort((a, b) => a.m - b.m);
       const chips = near.map(b => ({ value: `pt:${b.id}`, text: `${b.label} · ${b.m} m` }));
       if (getRole() === 'admin') chips.push({ value: 'home', text: 'Home bin' });
       chips.push({ value: 'other', text: 'Other…' });
       dropGroup.innerHTML = chips.map(c => `<button class="chip" data-value="${esc(c.value)}">${esc(c.text)}</button>`).join('');
       let pick = keep && chips.some(c => c.value === keep) ? keep : null;
       if (pick === wantDrop) wantDrop = null;
-      const auto = dropTapped ? {} : autoPickBin(near, hereAcc);
+      const auto = dropTapped ? {} : autoPickBin(city, hereAcc);
       if (auto.bin) pick = `pt:${auto.bin.id}`;
       if (pick) setChip(dropGroup, pick);
       dropOther.hidden = chipValue(dropGroup) !== 'other';
+      drawBagTools();
       dropHint.textContent = !bins ? 'Finding the nearest bins…'
         : !here ? 'Nearest bins show after a GPS fix'
         : auto.bin ? 'Picked by GPS — tap another spot if the bag went somewhere else'
@@ -820,6 +824,15 @@ function openBagModal(root) {
       wantDrop = null;
       drawDrops();
     });
+    const drawBagTools = binTools(box.querySelector('#bag-bin-tools'), box.querySelector('#bag-bin-edit'),
+      () => ({ here, acc: hereAcc, picked: bins?.find(b => `pt:${b.id}` === chipValue(dropGroup)) || null }),
+      async saved => {
+        bins = await dropBins();
+        wantDrop = `pt:${saved.id}`;
+        dropTapped = true;
+        drawDrops();
+        keepDraft();
+      });
     dropBins().then(b => { bins = b; drawDrops(); });
     box.querySelector('#bag-location').addEventListener('change', e => {
       const p = parseLatLng(e.target.value);
@@ -1020,6 +1033,9 @@ function openBinModal(root) {
         <label>Which Bin</label>
         <div class="chip-group" id="bin-spot"></div>
         <div class="gps-hint" id="bin-spot-hint">Finding the nearest bins…</div>
+        <div class="gps-hint" id="bin-report-to"></div>
+        <div class="bin-tools" id="bin-bin-tools"></div>
+        <div id="bin-bin-edit" hidden></div>
       </div>
       <div class="form-group">
         <label>Container</label>
@@ -1058,20 +1074,25 @@ function openBinModal(root) {
     // A mapped bin sets Container from its kind; a later Container tap wins.
     const spotGroup = box.querySelector('#bin-spot');
     const spotHint  = box.querySelector('#bin-spot-hint');
+    const reportHint = box.querySelector('#bin-report-to');
     initChips(spotGroup);
     let bins = null, here = null, hereAcc = null, spotTapped = false, typeTapped = false;
     const drawSpots = () => {
       const keep = chipValue(spotGroup);
-      const near = bins && here ? binsForSide(bins).map(b => ({ ...b, m: Math.round(metresBetween(here, b)) })).sort((a, b) => a.m - b.m).slice(0, 3) : [];
+      const { city, business } = binChoices(bins, here);
+      const near = [...city, ...business].sort((a, b) => a.m - b.m);
       const chips = near.map(b => ({ value: `pt:${b.id}`, text: `${b.label} · ${b.m} m` }));
       chips.push({ value: 'other', text: 'Not a mapped bin' });
       spotGroup.innerHTML = chips.map(c => `<button class="chip" data-value="${esc(c.value)}">${esc(c.text)}</button>`).join('');
       let pick = keep && chips.some(c => c.value === keep) ? keep : null;
-      const auto = spotTapped ? {} : autoPickBin(near, hereAcc);
+      const auto = spotTapped ? {} : autoPickBin(city, hereAcc);
       if (auto.bin) pick = `pt:${auto.bin.id}`;
       if (pick) setChip(spotGroup, pick);
       const bin = bins?.find(b => `pt:${b.id}` === chipValue(spotGroup));
       if (bin && !typeTapped && CONTAINER_TYPES.includes(bin.kind)) setChip(typeGroup, bin.kind);
+      reportHint.textContent = bin?.reportTo ? REPORT_TO[bin.reportTo] || '' : '';
+      reportHint.style.fontWeight = bin?.reportTo === 'HSR' ? '700' : '400';
+      drawBinTools();
       spotHint.textContent = !bins ? 'Finding the nearest bins…'
         : !here ? 'Nearest bins show after a GPS fix'
         : auto.bin ? 'Picked by GPS — tap another bin if this is not the one'
@@ -1083,6 +1104,15 @@ function openBinModal(root) {
       drawSpots();
     });
     typeGroup.addEventListener('click', e => { if (e.target.closest('.chip')) typeTapped = true; });
+    const drawBinTools = binTools(box.querySelector('#bin-bin-tools'), box.querySelector('#bin-bin-edit'),
+      () => ({ here, acc: hereAcc, picked: bins?.find(b => `pt:${b.id}` === chipValue(spotGroup)) || null }),
+      async saved => {
+        bins = await dropBins();
+        spotTapped = true;
+        drawSpots();
+        setChip(spotGroup, `pt:${saved.id}`);
+        drawSpots();
+      });
     dropBins().then(b => { bins = b; drawSpots(); });
     box.querySelector('#bin-location').addEventListener('change', e => {
       const p = parseLatLng(e.target.value);
@@ -1406,8 +1436,14 @@ function metresBetween(a, b) {
 // 23 requests, and an iOS page reload repeats that (5 reloads on 4 Dec).
 // A changed bin (moved, added) shows on the phone within 12 hours. With no
 // signal an older copy is used rather than none.
-const DROP_BINS_KEY = 'hsc2_drop_bins';
+// Key v2 (v2.36.0): bins now carry a saved name, so phones fetch again at once.
+const DROP_BINS_KEY = 'hsc2_drop_bins_v2';
 const DROP_BINS_TTL = 12 * 3600_000;
+// After a bin is added or fixed on this phone: fetch the list again now.
+function forgetDropBins() {
+  dropBinsCache = null;
+  try { localStorage.removeItem(DROP_BINS_KEY); } catch {}
+}
 let dropBinsCache = null;
 function dropBins() {
   dropBinsCache ||= (async () => {
@@ -1427,10 +1463,16 @@ async function fetchDropBins() {
   if (error) return null;
   const rows = (data || []).filter(p => (p.kind === 'City litter bin' || p.kind === 'Business bin')
     && p.lat != null && p.lng != null && p.id !== 2 && p.bin_type !== 'Cardboard');
+  // Saved names (v2.36.0, 15 Dec 2026): Haven named every bin "Street /
+  // Business", street first, because businesses open and close and streets
+  // stay. A bin in front of a home takes the bus stop (HSR), never the home.
+  // A bin with no saved name keeps the old "Bin near ..." label.
   const bins = await Promise.all(rows.map(async p => {
-    if (p.kind === 'Business bin') return { id: p.id, kind: p.kind, lat: p.lat, lng: p.lng, label: `${p.business || 'Business'} bin` };
+    const base = { id: p.id, kind: p.kind, lat: p.lat, lng: p.lng, name: p.name || null, reportTo: p.report_to || null };
+    if (p.name) return { ...base, label: p.name };
+    if (p.kind === 'Business bin') return { ...base, label: `${p.business || 'Business'} bin` };
     const near = await nearestAddress(p.lat, p.lng);
-    return { id: p.id, kind: p.kind, lat: p.lat, lng: p.lng, label: near ? `Bin near ${near.name || near.label}` : `Bin #${p.id}` };
+    return { ...base, label: near ? `Bin near ${near.name || near.label}` : `Bin #${p.id}` };
   }));
   // Corner tags (4 Dec 2026): an intersection can have a bin on each corner
   // (Barton and Birch has 4), and two of them can share a nearest address.
@@ -1439,6 +1481,7 @@ async function fetchDropBins() {
   // with under 4 m between bin and middle gets no letter.
   const city = bins.filter(b => b.kind === 'City litter bin');
   for (const b of city) {
+    if (b.name) continue; // a saved name already says which corner
     const group = city.filter(o => metresBetween(b, o) <= 50);
     if (group.length < 2) continue;
     const mid = { lat: group.reduce((s, o) => s + o.lat, 0) / group.length,
@@ -1460,6 +1503,129 @@ function streetGridOffset(from, to) {
   const dx = (to.lng - from.lng) * 111195 * Math.cos(from.lat * Math.PI / 180);
   return { x: dx * Math.cos(GRID_TURN) - dy * Math.sin(GRID_TURN),
            y: dx * Math.sin(GRID_TURN) + dy * Math.cos(GRID_TURN) };
+}
+
+// The bins to offer at a GPS point (v2.36.0): the 3 nearest City bins (only
+// this side of Barton on a Barton shift), then every business bin within
+// 60 m. Business bins are rolling dumpsters that move (West Side Beef rolls
+// them out for the truck), so GPS never picks one: they are only offered,
+// by name. `city` alone goes to autoPickBin().
+const BUSINESS_NEAR_M = 60;
+function binChoices(bins, here) {
+  if (!bins || !here) return { city: [], business: [] };
+  const withM = binsForSide(bins).map(b => ({ ...b, m: Math.round(metresBetween(here, b)) })).sort((a, b) => a.m - b.m);
+  return {
+    city: withM.filter(b => b.kind !== 'Business bin').slice(0, 3),
+    business: withM.filter(b => b.kind === 'Business bin' && b.m <= BUSINESS_NEAR_M),
+  };
+}
+
+// Who takes a full-bin report. A bus stop bin (bench or ad unit) goes to HSR,
+// not 311 (Haven, 15 Dec 2026). 311 is 905-546-2489, or the City portal link
+// on the Home page.
+const REPORT_TO = {
+  '311': 'Report full to 311 (or the City portal on Home)',
+  HSR: 'Report full to HSR: 905-528-4200, not 311',
+};
+
+// Add a bin here / Fix this bin (v2.36.0). The map had 8 bins missing on
+// 15 Dec 2026 and one placed inside a building, all found by hand afterwards.
+// Now the person standing at the bin fixes the map: a position taken on the
+// spot beats City, OSM and Google positions, which were wrong at Wellington.
+// Any field login can do this (street_points RLS lets the field role add and
+// change rows). It needs signal: the new bin's id is linked to the record.
+// tools: the button row; panel: the hidden form below it.
+// get(): { here, acc, picked } now. onSaved(bin): after a save, with the bin.
+function binTools(tools, panel, get, onSaved) {
+  const draw = () => {
+    const { picked } = get();
+    tools.innerHTML = `<button type="button" class="btn btn-secondary btn-sm" data-act="add">＋ Add a bin here</button>`
+      + (picked ? ` <button type="button" class="btn btn-secondary btn-sm" data-act="fix">✏️ Fix this bin</button>` : '');
+  };
+  tools.addEventListener('click', e => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (!act) return;
+    const { here, acc, picked } = get();
+    if (act === 'add' && !here) { showToast('Wait for a GPS fix, then add the bin', 'error'); return; }
+    openForm(act === 'fix' ? picked : null, here, acc);
+  });
+
+  const openForm = (bin, here, acc) => {
+    const kind = bin?.kind || 'City litter bin';
+    panel.innerHTML = `
+      <div class="bin-edit-box">
+        <div class="form-group">
+          <label>${bin ? `Fix bin #${bin.id}` : 'New bin, at your GPS position'}</label>
+          <input type="text" id="be-name" maxlength="60" value="${esc(bin?.name || '')}" placeholder="Street / Business, e.g. Emerald / Eldercamp">
+          <div class="gps-hint">Street first. A bin in front of a home: use the bus stop (HSR), never the home or the person.</div>
+        </div>
+        <div class="form-group">
+          <label>Kind</label>
+          <div class="chip-group" id="be-kind">
+            ${['City litter bin', 'Business bin'].map(k => `<button type="button" class="chip${k === kind ? ' selected' : ''}" data-value="${k}">${k}</button>`).join('')}
+          </div>
+        </div>
+        <div class="form-group" id="be-report-wrap">
+          <label>Report full to</label>
+          <div class="chip-group" id="be-report">
+            <button type="button" class="chip${bin?.reportTo !== 'HSR' ? ' selected' : ''}" data-value="311">311</button>
+            <button type="button" class="chip${bin?.reportTo === 'HSR' ? ' selected' : ''}" data-value="HSR">HSR (bench or ad unit bin, like Victoria North)</button>
+          </div>
+        </div>
+        ${bin ? `<label class="be-move"><input type="checkbox" id="be-move"${here ? '' : ' disabled'}> Move it to where I am now${here ? (acc != null ? ` (±${Math.round(acc)} m)` : '') : ' (no GPS fix yet)'}</label>` : ''}
+        <div class="btn-group">
+          <button type="button" class="btn btn-primary btn-sm" id="be-save">Save bin</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="be-cancel">Cancel</button>
+        </div>
+      </div>`;
+    panel.hidden = false;
+    const kindGroup = panel.querySelector('#be-kind');
+    const reportGroup = panel.querySelector('#be-report');
+    initChips(kindGroup);
+    initChips(reportGroup);
+    const showReport = () => { panel.querySelector('#be-report-wrap').hidden = chipValue(kindGroup) === 'Business bin'; };
+    kindGroup.addEventListener('click', showReport);
+    showReport();
+    panel.querySelector('#be-cancel').addEventListener('click', () => { panel.hidden = true; panel.innerHTML = ''; });
+    panel.querySelector('#be-save').addEventListener('click', async () => {
+      const name = panel.querySelector('#be-name').value.trim().replace(/\s*\/\s*/g, ' / ');
+      if (!name) { showToast('Give the bin a name: Street / Business', 'error'); return; }
+      const k = chipValue(kindGroup) || 'City litter bin';
+      const reportTo = k === 'Business bin' ? null : (chipValue(reportGroup) || '311');
+      const move = bin && panel.querySelector('#be-move')?.checked;
+      const now = get();
+      if ((!bin || move) && now.acc != null && now.acc > 25
+        && !confirm(`GPS is unsure (±${Math.round(now.acc)} m). Save the bin at this position anyway?`)) return;
+      const btn = panel.querySelector('#be-save');
+      btn.disabled = true;
+      const business = k === 'Business bin' ? (name.split(' / ').pop() || null) : null;
+      let saved = null, error = null;
+      if (bin) {
+        const changes = { name, kind: k, report_to: reportTo, business };
+        if (move) Object.assign(changes, { lat: now.here.lat, lng: now.here.lng, gps_acc: now.acc != null ? Math.round(now.acc) : null });
+        ({ error } = await update('street_points', { id: bin.id }, changes, { stamp: false }));
+        if (!error) saved = { ...bin, ...changes, reportTo };
+      } else {
+        const row = { round: 'field', kind: k, name, report_to: reportTo, business,
+          lat: now.here.lat, lng: now.here.lng, gps_acc: now.acc != null ? Math.round(now.acc) : null,
+          logged_at: new Date().toISOString(), notes: `Added on the Field page, ${localDateStr()}` };
+        const res = await insert('street_points', row);
+        error = res.error || (res.data?.id ? null : 'no id');
+        if (!error) saved = { ...row, id: res.data.id, reportTo };
+      }
+      if (error) {
+        btn.disabled = false;
+        showToast('Could not save the bin — it needs signal. Pick "Not a mapped bin" and add it later', 'error', 6000);
+        return;
+      }
+      forgetDropBins();
+      panel.hidden = true;
+      panel.innerHTML = '';
+      showToast(bin ? `✓ Bin #${bin.id} fixed` : `✓ Bin added: ${name}`);
+      onSaved(saved);
+    });
+  };
+  return draw;
 }
 
 async function openRemovalModal(root) {

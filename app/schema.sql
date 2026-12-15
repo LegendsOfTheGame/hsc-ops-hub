@@ -346,6 +346,9 @@ alter table street_survey add column if not exists half        boolean default f
 alter table street_survey add column if not exists website     text;
 alter table street_points add column if not exists bin_type    text;                  -- Business bin: Trash | Cardboard
 alter table street_points add column if not exists no_stop_number boolean;            -- HSR stop with no number on the sign
+-- Migration 2026-12-15 (v2.36.0): bin names and who takes a full-bin report.
+alter table street_points add column if not exists name      text;                    -- "Street / Business", e.g. Emerald / Eldercamp
+alter table street_points add column if not exists report_to text check (report_to in ('311', 'HSR')); -- City bin: 311 | bus stop bin: HSR 905-528-4200
 -- kind now also takes: Canada Post mailbox | Sharps box
 
 alter table street_points enable row level security;
